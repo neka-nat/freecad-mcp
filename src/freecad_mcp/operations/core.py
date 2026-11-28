@@ -3,6 +3,7 @@ from typing import Any
 
 from mcp.types import ImageContent
 
+from .. import api_search
 from ..freecad_client import FreeCADConnection
 from ..responses import (
     ErrorResponse,
@@ -213,6 +214,21 @@ def execute_code_headless_operation(
     except Exception as e:
         logger.error(f"Failed to run headless code: {str(e)}")
         return error_response(f"Failed to run headless code: {str(e)}")
+
+
+def search_api_operation(
+    command: list[str] | None, query: str, kind: str | None, limit: int
+) -> ToolResponse:
+    if not query.strip():
+        return error_response("query is empty: pass a name such as makeBox or words such as 'fillet edges'")
+    try:
+        index = api_search.index_cache.get(command)
+    except api_search.IndexBuildError as e:
+        return error_response(str(e))
+    except Exception as e:
+        logger.error(f"Failed to build the FreeCAD API index: {str(e)}")
+        return error_response(f"Failed to build the FreeCAD API index: {str(e)}")
+    return text_response(api_search.search(index, query, kind, limit))
 
 
 def get_async_status_operation(

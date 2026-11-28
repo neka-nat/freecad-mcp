@@ -19,6 +19,7 @@
 | `execute_code_async` | Start a background computation and return its job ID; use `commit()` for document and view access. |
 | `get_async_status` | Get background job state and failure tracebacks without using the GUI thread. |
 | `execute_code_headless` | Run a script in a separate `freecadcmd` process and return its exit status and output. |
+| `search_api` | Search the installed FreeCAD's Python API (functions, classes, methods, document object types and their properties) for exact names; the index is built with `freecadcmd` on the first call. |
 | `get_rpc_status` | Report RPC and GUI-dispatch health, addon version, and version check without using the GUI thread. |
 | `insert_part_from_library` | Insert a part from the [FreeCAD parts library](https://github.com/FreeCAD/FreeCAD-library). |
 | `get_parts_list` | List parts in the [FreeCAD parts library](https://github.com/FreeCAD/FreeCAD-library). |

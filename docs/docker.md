@@ -6,9 +6,9 @@ If you would rather not install Python or uv on your host, you can run the MCP
 server in Docker. FreeCAD and the addon still run on the host; the container only
 holds the MCP server and its Python dependencies.
 
-`execute_code_headless` runs inside the container and requires FreeCADCmd there.
-This image does not include it; use a native MCP installation or extend the image
-if you need that tool. Files used by container-side tools must also be mounted
+`execute_code_headless` and `search_api` run inside the container and require
+FreeCADCmd there. This image does not include it; use a native MCP installation or
+extend the image if you need these tools. Files used by container-side tools must also be mounted
 into the container.
 
 ## Linux: host networking (recommended)
