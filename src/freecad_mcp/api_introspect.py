@@ -127,7 +127,7 @@ def _members(owner: str, cls: Any, providers: list[Any], skip: Iterable[str] = (
             pass
     try:
         own = set(vars(cls))  # members cls defines or overrides itself
-    except TypeError:
+    except Exception:
         own = set()
     skip = set(skip)
     entries = []

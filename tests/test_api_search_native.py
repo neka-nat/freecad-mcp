@@ -61,6 +61,13 @@ def test_pad_properties_carry_group_and_enumeration(index: Index) -> None:
     assert "UpToFace" in index.by_name["partdesign::pad.type"].enum
 
 
+def test_inherited_members_are_listed_once_and_overrides_under_their_class(index: Index) -> None:
+    assert "part.edge.cut" not in index.by_name  # Shape.cut, inherited unchanged
+    assert index.by_name["part.shape.cut"].kind == "method"
+    circle = index.by_name["draft.circle.execute"]  # overrides the no-op DraftObject.execute
+    assert circle.doc != index.by_name["draft.draftobject.execute"].doc
+
+
 def test_python_factory_functions_are_indexed(index: Index) -> None:
     for name in ("ObjectsFem.makeMaterialSolid", "Draft.make_wire"):
         assert index.by_name[name.lower()].kind == "function", name
