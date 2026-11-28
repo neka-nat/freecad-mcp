@@ -268,7 +268,8 @@ def search(index: Index, query: str, kind: str | None = None, limit: int = 15) -
     exact = index.by_name.get(query.strip().lower())
     if exact is not None and kind in (None, exact.kind):
         return _detail(index, exact)
-    words = [_Word.of(w) for w in query.split() if w.lower() not in _FILLER] or [_Word.of(w) for w in query.split()]
+    all_words = query.split()
+    words = [_Word.of(w) for w in all_words if w.lower() not in _FILLER] or [_Word.of(w) for w in all_words]
     scored = []
     for entry in index.entries:
         if kind and entry.kind != kind:
