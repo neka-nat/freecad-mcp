@@ -164,6 +164,10 @@ class Shape(Persistence, _Mixin):
 class Edge(Shape):
     """An edge."""
 
+    @property
+    def Volume(self):
+        """Always zero for an edge."""
+
     def tangentAt(self, u):
         """tangentAt(u) -- Tangent at the parameter."""
 
@@ -298,6 +302,11 @@ def test_inherited_members_are_listed_once_under_the_indexed_base(entries: dict[
     assert "Part.Edge.makeFillet" not in entries
     assert entries["Part.Edge.tangentAt"]["signature"] == "tangentAt(u)"
     assert entries["Part.Edge"]["see"] == ["Part.Shape", "Base.Persistence"]
+
+
+def test_override_is_listed_under_the_class_that_defines_it(entries: dict[str, dict[str, Any]]) -> None:
+    assert entries["Part.Edge.Volume"]["doc"] == "Always zero for an edge."
+    assert entries["Part.Shape.Volume"]["doc"] == "Total volume of the solids."
 
 
 def test_unexposed_freecad_base_gets_its_own_entry(entries: dict[str, dict[str, Any]]) -> None:

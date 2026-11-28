@@ -217,7 +217,7 @@ def execute_code_headless_operation(
 
 
 def search_api_operation(
-    command: list[str] | None, query: str, kind: str | None, limit: int
+    command: list[str] | None, query: str, kind: api_search.ApiKind | None, limit: int
 ) -> ToolResponse:
     if not query.strip():
         return error_response("query is empty: pass a name such as makeBox or words such as 'fillet edges'")

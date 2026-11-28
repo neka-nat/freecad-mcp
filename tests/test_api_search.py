@@ -218,6 +218,11 @@ def test_docstring_matches_start_at_a_word(index) -> None:
     assert "No match" in search(index, "ylinder")
 
 
+def test_no_match_reply_stays_short_for_a_long_query(index) -> None:
+    reply = search(index, "zq" * 5000)
+    assert "No match" in reply and len(reply) < 600
+
+
 def test_zero_hits_suggests_broader_terms(index) -> None:
     reply = search(index, "zzzunknownzzz")
     assert "0 matches" in reply.splitlines()[0]
@@ -427,6 +432,7 @@ def test_tool_rejects_a_blank_query_before_building(tool_runner) -> None:
     {"query": "box", "limit": 51},
     {"query": "box", "limit": True},
     {"query": "box", "kind": "module"},
+    {"query": "x" * 501},
 ])
 def test_tool_schema_rejects_bad_arguments(tool_runner, arguments: dict[str, Any]) -> None:
     runner = tool_runner(_ok(_output()))

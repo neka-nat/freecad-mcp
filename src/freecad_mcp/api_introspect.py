@@ -118,16 +118,21 @@ def _public(obj: Any) -> Iterator[tuple[str, Any]]:
 
 
 def _members(owner: str, cls: Any, providers: list[Any], skip: Iterable[str] = ()) -> list[dict[str, Any]]:
-    """Public members of ``cls``, except those an indexed base already lists."""
-    hidden = set(skip)
+    """Public members of ``cls``, except those an indexed base already lists unchanged."""
+    inherited = set()
     for provider in providers:
         try:
-            hidden.update(dir(provider))
+            inherited.update(dir(provider))
         except Exception:
             pass
+    try:
+        own = set(vars(cls))  # members cls defines or overrides itself
+    except TypeError:
+        own = set()
+    skip = set(skip)
     entries = []
     for name, value in _public(cls):
-        if name in hidden:
+        if name in skip or (name in inherited and name not in own):
             continue
         try:
             entries.append(_entry(owner + "." + name, name, value, True))

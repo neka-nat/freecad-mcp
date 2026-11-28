@@ -283,8 +283,11 @@ def search(index: Index, query: str, kind: str | None = None, limit: int = 15) -
     count = f"{len(scored)} match" + ("" if len(scored) == 1 else "es")
     head = [f"{_title(index)}, {count}", *index.notes]
     if not scored:
+        shown = query.strip()
+        if len(shown) > 80:
+            shown = shown[:77] + "..."  # keep the reply under REPLY_LIMIT for any query
         head.append(
-            f"No match for {query.strip()!r}. Try fewer or broader words, a name such as makeBox, "
+            f"No match for {shown!r}. Try fewer or broader words, a name such as makeBox, "
             "or a type id such as PartDesign::Pad."
         )
         return "\n".join(head)

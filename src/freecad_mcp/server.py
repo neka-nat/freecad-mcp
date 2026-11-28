@@ -66,6 +66,7 @@ ViewName = Literal[
 PositiveTimeout = Annotated[float, Field(strict=True, gt=0, allow_inf_nan=False)]
 FemTimeout = Annotated[int, Field(strict=True, gt=0, le=2**31 - 1)]
 SearchLimit = Annotated[int, Field(strict=True, ge=1, le=50)]
+SearchQuery = Annotated[str, Field(max_length=500)]
 
 state = ServerState()
 
@@ -449,6 +450,8 @@ def delete_object(
 def execute_code_async(ctx: Context, code: str) -> list[TextContent]:
     """Execute Python code in FreeCAD without waiting for completion.
 
+    Look up exact FreeCAD names with search_api before writing the code.
+
     Use this ONLY for long-running background computations that do NOT touch the
     FreeCAD GUI or mutate the FreeCAD document tree directly.
 
@@ -544,7 +547,7 @@ def execute_code_headless(ctx: Context, code: str, timeout: PositiveTimeout = 60
 @tool
 def search_api(
     ctx: Context,
-    query: str,
+    query: SearchQuery,
     kind: ApiKind | None = None,
     limit: SearchLimit = 15,
 ) -> list[TextContent]:
@@ -565,7 +568,7 @@ def search_api(
     ObjectsFem.makeMaterialSolid), not as types.
 
     Args:
-        query: Words, a name, or an exact qualified name.
+        query: Words, a name, or an exact qualified name (at most 500 characters).
         kind: Only return entries of this kind.
         limit: Maximum number of matches (1 to 50, default 15). Replies are
             capped at 8,000 characters.
@@ -937,7 +940,7 @@ def main():
         "other users can read command-line arguments; omit if the addon has "
         "no token set)",
     )
-    parser.add_argument("--freecadcmd", default=None, help="Command that starts headless FreeCAD for execute_code_headless, e.g. 'flatpak run --command=freecadcmd org.freecad.FreeCAD' (default: auto-detect PATH, then Flatpak)")
+    parser.add_argument("--freecadcmd", default=None, help="Command that starts headless FreeCAD for execute_code_headless and search_api, e.g. 'flatpak run --command=freecadcmd org.freecad.FreeCAD' (default: auto-detect PATH, then Flatpak)")
     parser.add_argument(
         "--transport",
         choices=["stdio", "streamable-http", "sse"],
