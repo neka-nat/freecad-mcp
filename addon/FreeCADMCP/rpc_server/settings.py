@@ -15,6 +15,8 @@ _DEFAULT_SETTINGS = {
     "allowed_ips": "127.0.0.1",
     "auto_start_rpc": False,
     "auth_token": "",  # empty = authentication disabled
+    "restricted_mode": False,
+    "project_roots": [],
 }
 
 
@@ -28,12 +30,16 @@ def load_settings():
         try:
             with open(path, "r") as f:
                 settings = json.load(f)
+            if not isinstance(settings, dict):
+                raise ValueError("MCP settings must be a JSON object")
             for key, value in _DEFAULT_SETTINGS.items():
                 if key not in settings:
                     settings[key] = value
             return settings
         except Exception as e:
             FreeCAD.Console.PrintWarning(f"Failed to load MCP settings: {e}\n")
+            # Never silently discard an owner's access policy on corruption.
+            raise ValueError("Cannot load MCP settings; repair the settings file before starting RPC") from e
     return dict(_DEFAULT_SETTINGS)
 
 

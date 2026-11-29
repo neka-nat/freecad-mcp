@@ -68,7 +68,9 @@ class FreeCADConnection:
         port: int = 9875,
         timeout: float = 150,
         token: str | None = None,
+        restricted_mode: bool = False,
     ):
+        self.restricted_mode = restricted_mode
         self.server_id: str | None = None
         self.compatibility: dict[str, Any] = {"state": "unchecked"}
         self._budget_lock = threading.Lock()
@@ -98,6 +100,8 @@ class FreeCADConnection:
         # need a separate transport per call. Do not lock around a GUI request:
         # status/ping must remain usable while that request waits on FreeCAD.
         with self._make_proxy(self._timeout) as proxy:
+            if self.restricted_mode:
+                return proxy.restricted_call(method, list(args))
             return getattr(proxy, method)(*args)
 
     def ping(self) -> bool:
@@ -179,6 +183,8 @@ class FreeCADConnection:
     def execute_code(
         self, code: str, timeout: float | None = None, rollback: bool = False,
     ) -> dict[str, Any]:
+        if self.restricted_mode:
+            raise PermissionError("RESTRICTED_MODE: Python execution is disabled")
         # The addon permits a full queue budget followed by a full run budget.
         # Both default to EXECUTE_CODE_TIMEOUT, or to the caller's per-call
         # timeout, so the socket must outlast either budget.
@@ -209,9 +215,7 @@ class FreeCADConnection:
         return self._call("execute_code_async", code)
 
     def get_async_status(self, job_id: str = "") -> dict[str, Any]:
-        # Polling must not share an HTTP connection with a blocked GUI request.
-        with self._make_proxy(self._timeout) as proxy:
-            return proxy.get_async_status(job_id)
+        return self._call("get_async_status", job_id)
 
     def get_task_status(self, task_id: str | None = None) -> dict[str, Any]:
         return self._call("get_task_status", task_id)
@@ -243,6 +247,8 @@ class FreeCADConnection:
         return self._call("list_documents")
 
     def run_fem_analysis(self, doc_name: str, analysis_name: str, timeout: int = 600) -> dict[str, Any]:
+        if self.restricted_mode:
+            raise PermissionError("RESTRICTED_MODE: FEM execution is disabled")
         if isinstance(timeout, bool) or not isinstance(timeout, int) or not 0 < timeout <= 2**31 - 1:
             raise ValueError("timeout must be an integer between 1 and 2147483647 seconds")
         # Both queueing and solving can consume `timeout` seconds each.
