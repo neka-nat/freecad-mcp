@@ -20,5 +20,5 @@ __version__ = _read_version()
 # Bump when the RPC contract changes in a way the MCP server must know about:
 # a method or parameter is added or removed, or a response shape changes.
 # Must match PROTOCOL_VERSION in src/freecad_mcp/version.py.
-# Protocol 4 requires string task IDs; protocol 3 shipped incompatible ID formats.
-PROTOCOL_VERSION = 4
+# Protocol 5 adds optional script rollback to the protocol-4 lifecycle contract.
+PROTOCOL_VERSION = 5

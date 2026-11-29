@@ -36,6 +36,7 @@ from rpc_server.serialize import serialize_object
 from rpc_server.settings import load_settings, save_settings
 from rpc_server.stdout_capture import capture_stdout
 from rpc_server.script_state import ScriptState
+from rpc_server.script_transaction import ScriptTransaction
 from rpc_server.version import PROTOCOL_VERSION, __version__ as ADDON_VERSION
 from rpc_server.view_manager import get_displayed_3d_view, save_active_screenshot
 
@@ -424,7 +425,7 @@ class FreeCADRPC:
             ),
         }
 
-    def execute_code(self, code: str, timeout: Any = None) -> dict[str, Any]:
+    def execute_code(self, code: str, timeout: Any = None, rollback: Any = False) -> dict[str, Any]:
         """Execute Python code on the GUI thread and wait for the result.
 
         Runs on the GUI thread so that FreeCAD document operations
@@ -438,7 +439,18 @@ class FreeCADRPC:
         large STEP assembly. Without it such a call reports a timeout while the
         task keeps running. Poll get_task_status with the returned task_id for
         the eventual result before retrying.
+
+        ``rollback=True`` runs the script inside one transaction in every open
+        document. On failure it attempts to restore undo-recorded changes.
+        Scripts that commit/abort transactions, alter undo history or disable
+        undo return ``cleanup_incomplete`` even when some changes were restored.
+        Python variables, files, view settings and closed documents are not
+        restored. An existing pending document transaction rejects execution.
         """
+        if not isinstance(code, str):
+            return {"success": False, "mutation_outcome": "not_started", "error": "code must be a string"}
+        if not isinstance(rollback, bool):
+            return {"success": False, "mutation_outcome": "not_started", "error": f"invalid rollback: {rollback!r}"}
         timeout_s = self.EXECUTE_CODE_TIMEOUT
         if timeout is not None:
             try:
@@ -456,16 +468,39 @@ class FreeCADRPC:
         output_buffer = io.StringIO()
 
         def task() -> dict[str, Any]:
+            txn = None
             try:
+                if rollback:
+                    txn = ScriptTransaction(FreeCAD, code.strip().splitlines()[0] if code.strip() else "")
+                if txn:
+                    txn.open()
                 with capture_stdout(output_buffer):
                     exec(code, _EXEC_NAMESPACE)
-                return {"success": True, "mutation_outcome": "completed",
-                        "message": "Python code executed successfully.\nOutput: " + output_buffer.getvalue()}
+                result = {"success": True, "mutation_outcome": "completed",
+                          "message": "Python code executed successfully.\nOutput: " + output_buffer.getvalue()}
+                if txn:
+                    restore_errors = txn.commit()
+                    if restore_errors:
+                        return {"success": False, "mutation_outcome": "partial_or_unknown",
+                                "error": "Script ran, but transaction finalization failed",
+                                "cleanup_errors": restore_errors, "output": output_buffer.getvalue()}
+                return result
             except BaseException as exc:
-                return {"success": False, "mutation_outcome": "partial_or_unknown",
-                        "error": f"{type(exc).__name__}: {exc}", "output": output_buffer.getvalue()}
+                failure = {"success": False, "mutation_outcome": "partial_or_unknown",
+                           "error": f"{type(exc).__name__}: {exc}", "output": output_buffer.getvalue()}
+                if txn:
+                    try:
+                        failure.update(txn.rollback())
+                    except BaseException as cleanup_error:
+                        failure.update(mutation_outcome="cleanup_incomplete",
+                                       cleanup_errors=[f"Rollback failed: {cleanup_error}"])
+                return failure
             finally:
-                _scripts.release(owner)
+                try:
+                    if txn:
+                        txn.close()
+                finally:
+                    _scripts.release(owner)
 
         res = self._dispatch_gui(
             task,
