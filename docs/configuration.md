@@ -181,4 +181,4 @@ See the [Docker guide](docker.md) for build and run commands. With `--network ho
 it requires `FREECAD_MCP_LISTEN_TOKEN` by default. `--allow-insecure-remote` (or
 `FREECAD_MCP_ALLOW_INSECURE_REMOTE=1`) skips that requirement. Only use it when the
 published port is restricted to the host's loopback (`-p 127.0.0.1:8000:8000`).
-`execute_code_headless` is unavailable in the image because it has no FreeCAD.
+`execute_code_headless` and `search_api` are unavailable in the image because it has no FreeCAD.

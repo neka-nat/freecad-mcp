@@ -83,7 +83,8 @@ partial stdout/stderr, and temporary scripts are removed on success, failure,
 and timeout.
 
 The executable is auto-detected (`freecadcmd` or Snap's `freecad.cmd` on PATH,
-then the `org.freecad.FreeCAD` Flatpak). Override it with:
+then the `org.freecad.FreeCAD` Flatpak). `search_api` uses the same command to
+build its index of the installed FreeCAD's Python API. Override it with:
 
 ```bash
 freecad-mcp --freecadcmd "flatpak run --command=freecadcmd org.freecad.FreeCAD"

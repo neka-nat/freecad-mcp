@@ -17,6 +17,7 @@ except ImportError:
     from mcp.server.mcpserver import MCPServer as FastMCP
 from mcp.types import CallToolResult, ImageContent, TextContent
 
+from .api_search import ApiKind
 from .freecad_client import FreeCADConnection
 from .http_transport import (
     DEFAULT_LISTEN_HOST,
@@ -46,6 +47,7 @@ from .operations import (
     list_documents_operation,
     reload_document_operation,
     run_fem_analysis_operation,
+    search_api_operation,
 )
 from .prompt_text import ASSET_CREATION_STRATEGY
 from .responses import ErrorResponse, ToolResponse
@@ -63,6 +65,8 @@ ViewName = Literal[
 ]
 PositiveTimeout = Annotated[float, Field(strict=True, gt=0, allow_inf_nan=False)]
 FemTimeout = Annotated[int, Field(strict=True, gt=0, le=2**31 - 1)]
+SearchLimit = Annotated[int, Field(strict=True, ge=1, le=50)]
+SearchQuery = Annotated[str, Field(max_length=500)]
 
 state = ServerState()
 
@@ -446,6 +450,8 @@ def delete_object(
 def execute_code_async(ctx: Context, code: str) -> list[TextContent]:
     """Execute Python code in FreeCAD without waiting for completion.
 
+    Look up exact FreeCAD names with search_api before writing the code.
+
     Use this ONLY for long-running background computations that do NOT touch the
     FreeCAD GUI or mutate the FreeCAD document tree directly.
 
@@ -525,6 +531,7 @@ def execute_code_headless(ctx: Context, code: str, timeout: PositiveTimeout = 60
     execute_code namespace is available. Print progress to stdout; it is
     returned when the process ends. After the script saved a .FCStd that is
     open in the GUI, call reload_document(doc_name) to show the result.
+    Look up exact FreeCAD names with search_api before writing the script.
 
     Args:
         code: Complete Python script for freecadcmd.
@@ -535,6 +542,44 @@ def execute_code_headless(ctx: Context, code: str, timeout: PositiveTimeout = 60
         Exit status, crash/timeout diagnosis and the script's printed output.
     """
     return execute_code_headless_operation(state.freecadcmd, code, timeout)
+
+
+@tool
+def search_api(
+    ctx: Context,
+    query: SearchQuery,
+    kind: ApiKind | None = None,
+    limit: SearchLimit = 15,
+) -> list[TextContent]:
+    """Search the Python API of the installed FreeCAD for exact names.
+
+    Covers functions, classes, methods and attributes of the FreeCAD modules
+    (FreeCAD, Part, Sketcher, PartDesign, Draft, Mesh, Fem, TechDraw and
+    others) and the document object types with their properties (type,
+    group, enumeration values). Query with words ("fillet edges"), a name
+    ("makeBox"), or an exact qualified name for its docstring (cut at 1,500
+    characters) and its members or properties ("Part.Shape", "PartDesign::Pad").
+    A member inherited from a base class is also found under the subclass
+    ("Part.Solid.makeFillet").
+
+    The index is built from the installed FreeCAD in a headless freecadcmd
+    process on the first call (a few seconds) and kept until the MCP server
+    restarts. Object properties cover the registered C++ types from
+    doc.supportedTypes(); Python features such as Draft objects or FEM
+    objects are found through their factory functions (Draft.make_wire,
+    ObjectsFem.makeMaterialSolid), not as types.
+
+    Args:
+        query: Words, a name, or an exact qualified name (at most 500 characters).
+        kind: Only return entries of this kind.
+        limit: Maximum number of matches (1 to 50, default 15). Replies are
+            capped at 8,000 characters.
+
+    Returns:
+        One line per match with its signature, kind and summary, or the full
+        entry for an exact name.
+    """
+    return search_api_operation(state.freecadcmd, query, kind, limit)
 
 
 @tool
@@ -576,6 +621,8 @@ def execute_code(
     timeout: PositiveTimeout | None = None,
 ) -> list[TextContent | ImageContent]:
     """Execute arbitrary Python code in FreeCAD.
+
+    Look up exact FreeCAD names with search_api before writing the code.
 
     Args:
         code: The Python code to execute.
@@ -895,7 +942,7 @@ def main():
         "other users can read command-line arguments; omit if the addon has "
         "no token set)",
     )
-    parser.add_argument("--freecadcmd", default=None, help="Command that starts headless FreeCAD for execute_code_headless, e.g. 'flatpak run --command=freecadcmd org.freecad.FreeCAD' (default: auto-detect PATH, then Flatpak)")
+    parser.add_argument("--freecadcmd", default=None, help="Command that starts headless FreeCAD for execute_code_headless and search_api, e.g. 'flatpak run --command=freecadcmd org.freecad.FreeCAD' (default: auto-detect PATH, then Flatpak)")
     parser.add_argument(
         "--transport",
         choices=["stdio", "streamable-http", "sse"],
