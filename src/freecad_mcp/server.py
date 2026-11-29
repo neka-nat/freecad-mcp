@@ -557,8 +557,10 @@ def search_api(
     (FreeCAD, Part, Sketcher, PartDesign, Draft, Mesh, Fem, TechDraw and
     others) and the document object types with their properties (type,
     group, enumeration values). Query with words ("fillet edges"), a name
-    ("makeBox"), or an exact qualified name for the full docstring and the
-    members or properties ("Part.Shape", "PartDesign::Pad").
+    ("makeBox"), or an exact qualified name for its docstring (cut at 1,500
+    characters) and its members or properties ("Part.Shape", "PartDesign::Pad").
+    A member inherited from a base class is also found under the subclass
+    ("Part.Solid.makeFillet").
 
     The index is built from the installed FreeCAD in a headless freecadcmd
     process on the first call (a few seconds) and kept until the MCP server

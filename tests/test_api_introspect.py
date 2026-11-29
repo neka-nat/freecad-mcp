@@ -8,7 +8,7 @@ from typing import Any
 import pytest
 
 import freecad_mcp.headless as headless
-from freecad_mcp.api_introspect import MARKER, build_script
+from freecad_mcp.api_introspect import MARKER, build_script, doc_signature
 from freecad_mcp.headless import run_headless
 
 PY = [sys.executable]  # stands in for freecadcmd: both accept `-c <code>`
@@ -268,6 +268,10 @@ def test_docstring_signature_ends_after_its_parentheses_and_return_type(
     entries: dict[str, dict[str, Any]], name: str, signature: str,
 ) -> None:
     assert entries[name]["signature"] == signature
+
+
+def test_unbalanced_docstring_signature_keeps_the_text_before_its_description() -> None:
+    assert doc_signature("frob", "frob(a, b -- broken docstring") == "frob(a, b"
 
 
 def test_compiled_function_without_signature_line_has_none(entries: dict[str, dict[str, Any]]) -> None:

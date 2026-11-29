@@ -61,7 +61,7 @@ class Index:
     command: list[str]
     entries: list[Entry]
     notes: list[str]
-    by_name: dict[str, Entry]  # lowercase qualified name
+    by_name: dict[str, Entry]  # qualified name as written and in lowercase
     children: dict[str, list[Entry]]  # class or type name -> its members and properties
 
 
@@ -92,6 +92,8 @@ def parse_index(result: dict[str, Any], command: list[str]) -> Index:
         if at < 0:
             continue
         section, _, payload = line[at + len(MARKER) + 1:].partition(" ")
+        if section in sections:  # e.g. an addon printed a line that looks like ours
+            raise _build_error(f"the {section} index was printed twice", result)
         try:
             sections[section] = json.loads(payload)
         except ValueError as exc:
@@ -113,9 +115,11 @@ def parse_index(result: dict[str, Any], command: list[str]) -> Index:
     for entry in entries:
         if entry.kind in ("method", "attribute", "property", "class") and "." in entry.name:
             children.setdefault(entry.name.rpartition(".")[0], []).append(entry)
+    by_name = {e.lower: e for e in reversed(entries)}
+    by_name.update((e.name, e) for e in reversed(entries))  # Draft.array must not find Draft.Array
     return Index(
         version=str(modules.get("version") or "unknown"), command=list(command), entries=entries,
-        notes=notes, by_name={e.lower: e for e in reversed(entries)}, children=children,
+        notes=notes, by_name=by_name, children=children,
     )
 
 
@@ -233,8 +237,11 @@ def _line(index: Index, entry: Entry, summary: bool = True) -> str:
 
 
 def _render(head: list[str], lines: list[str], total: int) -> str:
-    out = list(head)
-    size = sum(len(line) + 1 for line in out)
+    text = "\n".join(head)
+    if len(text) > REPLY_LIMIT - _MORE_ROOM:
+        text = text[:REPLY_LIMIT - _MORE_ROOM - len("\n(cut)")].rstrip() + "\n(cut)"
+    out = [text]
+    size = len(text) + 1
     shown = 0
     for line in lines:
         if size + len(line) + 1 > REPLY_LIMIT - _MORE_ROOM:
@@ -263,9 +270,36 @@ def _detail(index: Index, entry: Entry) -> str:
     return _render(head, [_line(index, child) for child in children], len(children))
 
 
+def _named(index: Index, name: str) -> Entry | None:
+    return index.by_name.get(name) or index.by_name.get(name.lower())
+
+
+def _exact(index: Index, name: str) -> Entry | None:
+    """The entry with this qualified name, or the member a class gets from a base or through an alias.
+
+    Inherited members are indexed once, under the class that defines them, so
+    Part.Solid.makeFillet is found as Part.Shape.makeFillet.
+    """
+    entry = _named(index, name)
+    owner_name, _, member = name.rpartition(".")
+    owner = _named(index, owner_name) if entry is None and owner_name else None
+    pending = list(owner.see) if owner else []
+    seen: set[str] = set()
+    while entry is None and pending:
+        base = pending.pop(0)
+        if base in seen:
+            continue
+        seen.add(base)
+        entry = _named(index, f"{base}.{member}")
+        base_entry = _named(index, base)
+        if base_entry is not None:
+            pending.extend(base_entry.see)
+    return entry
+
+
 def search(index: Index, query: str, kind: str | None = None, limit: int = 15) -> str:
     """Rank entries for ``query``; an exact qualified name returns that entry in full."""
-    exact = index.by_name.get(query.strip().lower())
+    exact = _exact(index, query.strip())
     if exact is not None and kind in (None, exact.kind):
         return _detail(index, exact)
     all_words = query.split()

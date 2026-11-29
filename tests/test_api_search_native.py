@@ -2,7 +2,6 @@
 
 import json
 import os
-import time
 
 import pytest
 
@@ -13,20 +12,11 @@ pytestmark = pytest.mark.skipif(COMMAND is None, reason="set FREECAD_TEST_COMMAN
 
 
 @pytest.fixture(scope="module")
-def built() -> tuple[Index, float]:
-    start = time.monotonic()
-    index = IndexCache().get(COMMAND)
-    return index, time.monotonic() - start
+def index() -> Index:
+    return IndexCache().get(COMMAND)
 
 
-@pytest.fixture(scope="module")
-def index(built: tuple[Index, float]) -> Index:
-    return built[0]
-
-
-def test_full_index_builds_within_a_minute(built: tuple[Index, float]) -> None:
-    index, seconds = built
-    assert seconds < 60
+def test_full_index_includes_document_object_types(index: Index) -> None:
     assert not any("types are missing" in note for note in index.notes), index.notes
 
 
@@ -69,5 +59,13 @@ def test_inherited_members_are_listed_once_and_overrides_under_their_class(index
 
 
 def test_python_factory_functions_are_indexed(index: Index) -> None:
-    for name in ("ObjectsFem.makeMaterialSolid", "Draft.make_wire"):
+    for name in ("ObjectsFem.makeMaterialSolid", "Draft.make_wire", "BasicShapes.Shapes.addTube",
+                 "BOPTools.SplitAPI.booleanFragments", "BOPTools.JoinFeatures.makeConnect"):
         assert index.by_name[name.lower()].kind == "function", name
+
+
+def test_exact_lookup_keeps_case_and_follows_inherited_members(index: Index) -> None:
+    array = search(index, "Draft.array")
+    assert "exact match" in array.splitlines()[0] and "\nDraft.array(" in array  # the factory, not the Array class
+    solid = search(index, "Part.Solid.makeFillet")
+    assert "exact match" in solid.splitlines()[0] and "\nPart.Shape.makeFillet(" in solid

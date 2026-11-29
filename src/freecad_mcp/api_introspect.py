@@ -23,6 +23,9 @@ DEFAULT_MODULES = (
     "FreeCAD", "Part", "Sketcher", "PartDesign", "Draft", "Mesh", "MeshPart", "Fem",
     "TechDraw", "Import", "Surface", "Points", "Measure", "Materials", "Path", "Arch",
     "BOPTools", "ObjectsFem", "BasicShapes",
+    # These two packages export almost nothing; their functions live in submodules.
+    "BasicShapes.Shapes", "BOPTools.SplitAPI", "BOPTools.JoinAPI", "BOPTools.SplitFeatures",
+    "BOPTools.JoinFeatures",
     # Their namespaces are almost empty, but importing them registers document object types.
     "Spreadsheet", "CAM", "Assembly", "BIM",
 )

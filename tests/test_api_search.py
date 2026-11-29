@@ -137,6 +137,13 @@ def test_timeout_without_index_is_an_error() -> None:
         parse_index(result, COMMAND)
 
 
+def test_a_section_printed_twice_is_an_error() -> None:
+    # A FreeCAD module or addon that printed a marker line must not replace the real index.
+    output = _output() + f"\n{MARKER} modules {json.dumps({'version': '0', 'errors': {}, 'entries': []})}"
+    with pytest.raises(IndexBuildError, match="modules index was printed twice"):
+        parse_index(_ok(output), COMMAND)
+
+
 def test_unparseable_index_is_an_error() -> None:
     output = f"{MARKER} modules {{not json"
     with pytest.raises(IndexBuildError, match="could not read"):
@@ -265,6 +272,39 @@ def test_exact_function_returns_its_full_docstring(index) -> None:
     assert ("Wordy " * 60).strip() in reply
 
 
+def _small(entries: list[dict[str, Any]]) -> api_search.Index:
+    return parse_index(_ok(_output({"version": "1.1.4", "errors": {}, "entries": entries}, {"entries": []})), COMMAND)
+
+
+def test_exact_lookup_prefers_the_name_with_the_same_case() -> None:
+    # Draft has both a class Array and a factory function array.
+    index = _small([
+        {"name": "Draft.Array", "kind": "class", "signature": None, "doc": "The Draft Array object."},
+        {"name": "Draft.array", "kind": "function", "signature": "array(objs, xnum=2)", "doc": "Create an array."},
+    ])
+    assert "Draft.array(objs, xnum=2)  function" in search(index, "Draft.array")
+    assert "Draft.Array  class" in search(index, "Draft.Array")
+
+
+def test_exact_lookup_finds_an_inherited_member_through_the_subclass(index) -> None:
+    reply = search(index, "Part.Edge.makeFillet")
+    assert "exact match" in reply.splitlines()[0]
+    assert "Part.Shape.makeFillet(radius,edgeList) -> Shape  method" in reply
+
+
+def test_exact_lookup_follows_an_alias_and_its_bases() -> None:
+    index = _small([
+        {"name": "Base.Persistence", "kind": "class", "signature": None, "doc": "", "see": []},
+        {"name": "Base.Persistence.dumpContent", "kind": "method", "signature": None, "doc": "Dump the content."},
+        {"name": "Part.Shape", "kind": "class", "signature": None, "doc": "A shape.", "see": ["Base.Persistence"]},
+        {"name": "Part.Shape.makeFillet", "kind": "method", "signature": "makeFillet(radius,edgeList)", "doc": ""},
+        {"name": "Part.TopoShape", "kind": "class", "signature": None, "doc": "A shape.", "see": ["Part.Shape"]},
+    ])
+    assert "Part.Shape.makeFillet(radius,edgeList)  method" in search(index, "Part.TopoShape.makeFillet")
+    assert "Base.Persistence.dumpContent(...)  method" in search(index, "Part.TopoShape.dumpContent")
+    assert "No match" in search(index, "Part.TopoShape.nothing")
+
+
 # Reply cap
 
 
@@ -277,6 +317,17 @@ def _many() -> api_search.Index:
     ]
     modules = {"version": "1.1.4", "errors": {}, "entries": entries}
     return parse_index(_ok(_output(modules, {"entries": []})), COMMAND)
+
+
+def test_exact_reply_is_capped_when_the_entry_itself_is_too_long() -> None:
+    index = _small([
+        {"name": "Lib.Long", "kind": "class", "signature": None, "doc": "word " * 3000, "see": []},
+        {"name": "Lib.Long.member", "kind": "attribute", "signature": None, "doc": "A member."},
+    ])
+    reply = search(index, "Lib.Long")
+    assert len(reply) <= 8000
+    assert "(cut)" in reply
+    assert reply.splitlines()[-1] == "... (1 more, narrow the query)"
 
 
 @pytest.mark.parametrize("query", ["widget", "Lib.Fake"])
