@@ -45,6 +45,12 @@ DisableDirPage=yes
 DefaultGroupName={#AppName}
 DisableProgramGroupPage=yes
 PrivilegesRequired=lowest
+; Inno Setup 6.7 turns on Windows' RedirectionGuard for Setup and every child it starts. A
+; guarded process refuses to traverse a junction made by a non-elevated process, and uv makes
+; exactly such a junction (the cpython-3.12-... minor version link) when it installs Python, so
+; `uv python install` fails with "os error 448". Setup runs without elevation and only writes to
+; per-user folders, so there is no privilege boundary for the guard to protect.
+RedirectionGuard=no
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 MinVersion=10.0

@@ -108,6 +108,15 @@ Claude app it finds unless you opt out. Use `/MERGETASKS`, not `/TASKS`: `/TASKS
 deselects every task it does not list. uv and Python are always installed when
 missing.
 
+### Troubleshooting
+
+**"Could not install Python ... os error 448"** (the path "contains an untrusted
+mount point"): Windows' RedirectionGuard blocked `uv` from using the junction it
+creates for Python. Inno Setup 6.7 enables RedirectionGuard for Setup and its child
+processes, so the installer turns it off (`RedirectionGuard=no`); a build that still
+shows this error is older than that fix. Installing by hand also works: run
+`uv python install 3.12` in a normal terminal, then run Setup again.
+
 ### Uninstall and logs
 
 Uninstall from **Settings → Apps**. It removes the app folder, the addon copy,

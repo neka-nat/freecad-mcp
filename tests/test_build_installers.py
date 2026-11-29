@@ -243,6 +243,15 @@ def test_installer_lists_the_claude_apps_and_copies_the_bundle_to_downloads() ->
     assert "RegQueryStringValue(HKCU, RegKey, 'BundleCopy'" in inno  # and the uninstaller removes it
 
 
+def test_installer_does_not_pass_redirection_guard_to_uv() -> None:
+    # Setup's RedirectionGuard is inherited by the helper and uv; a guarded uv cannot traverse
+    # the junction it creates for the Python minor version link ("os error 448").
+    inno = INNO.read_text(encoding="utf-8")
+    setup = inno.split("[Setup]", 1)[1].split("\n[", 1)[0]
+    assert re.search(r"^PrivilegesRequired=lowest$", setup, re.MULTILINE)
+    assert re.search(r"^RedirectionGuard=no$", setup, re.MULTILINE)
+
+
 def test_installer_script_has_no_stray_preprocessor_lines() -> None:
     # Inno's preprocessor treats every line that starts with '#' as a directive, so a string
     # continued onto a line beginning with #13#10 breaks the build.
