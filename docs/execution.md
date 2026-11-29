@@ -23,9 +23,36 @@ the current script finishes. Document tools, status queries, and async `commit()
 remain available. Scripts may still spawn their own threads; those threads must
 coordinate their own state and follow FreeCAD's thread-safety rules.
 
-Variables survive an RPC stop/start, but not a FreeCAD process restart. Failed
-scripts preserve assignments and document changes made before the exception;
-script execution is not a transaction. Headless scripts use a separate process.
+Variables survive an RPC stop/start, but not a FreeCAD process restart. By
+default, failed scripts preserve assignments and document changes made before
+the exception. Headless scripts use a separate process.
+
+## Rollback on failure
+
+`execute_code(code, rollback=True)` runs the script as one transaction in every
+open document, so a document reached through `App.getDocument()` is covered as
+well as the active one. On failure it attempts to restore changes recorded by
+FreeCAD's undo system. A successful script normally commits one undo step per
+document. Finish any pending document transaction before using this option;
+the call refuses to take ownership of a user's existing transaction.
+
+- If the script commits, aborts or opens transactions, changes undo history, or
+  modifies objects with undo disabled, the result is `cleanup_incomplete`.
+  Cleanup may undo entries through this call's unique transaction marker, but
+  it never guesses ownership from repeated labels or undoes older user history.
+- Documents with undo disabled get it enabled for the call and restored after.
+- After the rollback, changed documents are recomputed, linked sources before the
+  documents that link to them.
+- Not restored: variables in the shared namespace, files written, view settings, and documents
+  the script opened or closed. Opening or closing a document turns the outcome into
+  `cleanup_incomplete` with `cleanup_errors` naming it.
+- Changes made after the script commits its own transaction are recorded only if
+  it opens a new one; FreeCAD does not track them otherwise. Inspect the document
+  before retrying any `cleanup_incomplete` operation, even if some changes reverted.
+
+This is best-effort document cleanup, not a sandbox or a snapshot of the entire
+FreeCAD process. Protocol 5 adds the rollback argument to the protocol-4 lifecycle
+contract; update the MCP server and addon together.
 
 Characters that XML-RPC cannot carry, such as ANSI colour codes or NUL bytes in
 printed output or error messages, arrive as visible escapes (`\x1b`, `\x00`).
@@ -205,7 +232,7 @@ Failure responses carry `mutation_outcome` when known:
 | --- | --- |
 | `not_started` | Admission rejected or queued work cancelled; this operation did not run. |
 | `still_running` | The caller timed out; poll the task before retrying. |
-| `rolled_back` | The document transaction was aborted and creation cleanup completed, including changes to existing objects. |
+| `rolled_back` | The document transaction was aborted and cleanup completed, including changes to existing objects (`create_object`, `execute_code` with `rollback=True`). |
 | `retained_invalid` | Creation committed an invalid object for inspection; use the returned name. |
 | `cleanup_incomplete` | Rollback/cleanup failed; inspect reported remaining objects and errors. |
 | `partial_or_unknown` | Execution failed after it may have changed state; inspect before retrying. |

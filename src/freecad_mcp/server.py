@@ -638,6 +638,7 @@ def execute_code(
     include_screenshot: bool = True,
     view_name: ViewName = "Isometric",
     timeout: PositiveTimeout | None = None,
+    rollback: bool = False,
 ) -> list[TextContent | ImageContent]:
     """Execute arbitrary Python code in FreeCAD.
 
@@ -657,6 +658,12 @@ def execute_code(
             running; poll get_task_status using the returned task_id for the late result. Prefer
             execute_code_async for heavy pure-geometry work that touches neither
             the document nor the GUI.
+        rollback: Run the code as one transaction in every open document
+            (default False). On failure, attempt to restore undo-recorded
+            changes. Manipulating transactions or undo history returns
+            cleanup_incomplete; inspect before retrying. Variables, files,
+            view settings and closed documents are not restored. Existing
+            pending document transactions must be finished first.
 
     Returns:
         A message indicating the success or failure of the code execution, the output of the code execution, and a screenshot of the object.
@@ -668,6 +675,7 @@ def execute_code(
         include_screenshot,
         view_name,
         timeout,
+        rollback,
     )
 
 
