@@ -36,6 +36,7 @@ from rpc_server.serialize import serialize_object
 from rpc_server.settings import load_settings, save_settings
 from rpc_server.stdout_capture import capture_stdout
 from rpc_server.script_state import ScriptState
+from rpc_server.access_policy import AccessPolicy, BLOCKED_METHODS, SCOPED_METHODS, denied
 from rpc_server.script_transaction import ScriptTransaction
 from rpc_server.version import PROTOCOL_VERSION, __version__ as ADDON_VERSION
 from rpc_server.view_manager import get_displayed_3d_view, save_active_screenshot
@@ -166,11 +167,35 @@ class FreeCADRPC:
     # thread from the caller indefinitely.
     MAX_EXECUTE_CODE_TIMEOUT = 1800
 
-    def __init__(self) -> None:
+    def __init__(self, settings: dict[str, Any] | None = None) -> None:
+        self._policy = AccessPolicy.from_settings(load_settings() if settings is None else settings)
+        self._policy_task_ids: set[str] = set()
         self._generation = dispatch_generation()
 
     def _dispatch_gui(self, task: Callable[[], Any], **kwargs: Any) -> Any:
-        return dispatch_to_gui(task, expected_generation=self._generation, **kwargs)
+        def checked() -> Any:
+            try:
+                return task()
+            except PermissionError as exc:
+                if not self._policy.restricted:
+                    raise
+                return denied(str(exc))
+        result = dispatch_to_gui(checked, expected_generation=self._generation, **kwargs)
+        if isinstance(result, dict) and isinstance(result.get("task_id"), str):
+            self._policy_task_ids.add(result["task_id"])
+        return result
+
+    def restricted_call(self, method: str, params: list[Any]) -> Any:
+        """Execute only on a restricted listener, without a check/call race."""
+        if not self._policy.restricted:
+            raise Fault(403, "RESTRICTED_MODE: enable restricted_mode in the FreeCAD addon")
+        if not isinstance(method, str) or method not in SCOPED_METHODS or not isinstance(params, (list, tuple)):
+            raise Fault(403, "RESTRICTED_MODE: method is unavailable")
+        return getattr(self, method)(*params)
+
+    def _require_method(self, method: str) -> None:
+        if self._policy.restricted and method in BLOCKED_METHODS:
+            raise Fault(403, f"RESTRICTED_MODE: {method} is disabled by the addon owner")
 
     def ping(self):
         return True
@@ -189,6 +214,7 @@ class FreeCADRPC:
             "async_jobs_running": running,
             "script_execution": scripts,
             "configuration": self._configuration_status(),
+            "access_policy": self._policy.status(),
             "quiescent": not running and scripts["state"] == "idle"
                          and dispatch["state"] not in {"busy", "stuck"}
                          and dispatch["queued_tasks"] == 0,
@@ -200,7 +226,7 @@ class FreeCADRPC:
 
     def _configuration_status(self) -> dict[str, Any]:
         desired = load_settings()
-        keys = ("remote_enabled", "allowed_ips", "auth_token")
+        keys = ("remote_enabled", "allowed_ips", "auth_token", "restricted_mode", "project_roots")
         changed = [key for key in keys if _applied_settings is not None
                    and desired.get(key) != _applied_settings.get(key)]
         return {"restart_required": bool(changed), "changed_fields": changed,
@@ -212,6 +238,12 @@ class FreeCADRPC:
 
     def get_task_status(self, task_id: str | None = None) -> dict[str, Any]:
         """Read pending/late GUI results without dispatching to the GUI thread."""
+        if self._policy.restricted:
+            if task_id is None:
+                return {"success": True, "tasks": [t for t in get_task_status()["tasks"]
+                        if t["task_id"] in self._policy_task_ids]}
+            if task_id not in self._policy_task_ids:
+                return denied("Task does not belong to this restricted listener")
         return get_task_status(task_id)
 
     def get_async_status(self, job_id: str = "") -> dict[str, Any]:
@@ -221,6 +253,7 @@ class FreeCADRPC:
         error and traceback when failed). Without it returns all running jobs
         and up to 20 recently finished jobs. History resets when FreeCAD exits.
         """
+        self._require_method("get_async_status")
         with _ASYNC_JOBS_LOCK:
             if job_id:
                 job = _ASYNC_JOBS.get(job_id)
@@ -289,6 +322,7 @@ class FreeCADRPC:
         loaded from disk, with the name FreeCAD gave it: reopening uses the
         file stem, so it can differ from the requested name.
         """
+        self._require_method("reload_document")
         res = self._dispatch_gui(
             lambda: self._reload_document_gui(doc_name),
             operation_name="reload_document",
@@ -299,6 +333,7 @@ class FreeCADRPC:
 
     def run_fem_analysis(self, doc_name: str, analysis_name: str, timeout: int = 600) -> dict[str, Any]:
         """Run the CalculiX solver on an existing Fem::FemAnalysis and return summary results."""
+        self._require_method("run_fem_analysis")
         if isinstance(timeout, bool) or not isinstance(timeout, int) or not 0 < timeout <= 2**31 - 1:
             return {"success": False, "mutation_outcome": "not_started",
                     "error": "timeout must be an integer between 1 and 2147483647 seconds"}
@@ -345,6 +380,7 @@ class FreeCADRPC:
         functions can reuse it in later async calls. It may only be called from
         an async worker, not from a synchronous script or GUI callback.
         """
+        self._require_method("execute_code_async")
         if not isinstance(code, str):
             return {"success": False, "code": "INVALID_CODE", "mutation_outcome": "not_started",
                     "error": "code must be a string"}
@@ -449,6 +485,7 @@ class FreeCADRPC:
         """
         if not isinstance(code, str):
             return {"success": False, "mutation_outcome": "not_started", "error": "code must be a string"}
+        self._require_method("execute_code")
         if not isinstance(rollback, bool):
             return {"success": False, "mutation_outcome": "not_started", "error": f"invalid rollback: {rollback!r}"}
         timeout_s = self.EXECUTE_CODE_TIMEOUT
@@ -530,6 +567,7 @@ class FreeCADRPC:
             doc = FreeCAD.getDocument(doc_name)
         except Exception as exc:
             raise ValueError(f"Document '{doc_name}' not found.") from exc
+        self._policy.require_document(doc)
         return [serialize_object(obj) for obj in doc.Objects]
 
     def get_object(self, doc_name: str, obj_name: str) -> dict[str, Any]:
@@ -543,12 +581,14 @@ class FreeCADRPC:
             doc = FreeCAD.getDocument(doc_name)
         except Exception as exc:
             raise ValueError(f"Document '{doc_name}' not found.") from exc
+        self._policy.require_document(doc)
         obj = doc.getObject(obj_name)
         if obj is None:
             raise ValueError(f"Object '{obj_name}' not found in document '{doc_name}'.")
         return serialize_object(obj)
 
     def insert_part_from_library(self, relative_path):
+        self._require_method("insert_part_from_library")
         res = self._dispatch_gui(
             lambda: self._insert_part_from_library(relative_path),
             operation_name="insert_part_from_library",
@@ -559,10 +599,12 @@ class FreeCADRPC:
 
     def list_documents(self) -> list[str]:
         return _query_on_gui(
-            lambda: list(FreeCAD.listDocuments().keys()), "list_documents", self._generation
+            lambda: [name for name, doc in FreeCAD.listDocuments().items() if self._policy.can_access(doc)],
+            "list_documents", self._generation
         )
 
     def get_parts_list(self):
+        self._require_method("get_parts_list")
         return get_parts_list()
 
     def get_active_screenshot(
@@ -579,6 +621,8 @@ class FreeCADRPC:
         The GUI task owns the file, including cleanup after a caller timeout.
         """
         def task() -> dict[str, Any]:
+            if self._policy.restricted:
+                self._policy.require_document(FreeCAD.ActiveDocument)
             if doc_name is not None:
                 active = FreeCAD.ActiveDocument
                 if active is None or active.Name != doc_name:
@@ -605,21 +649,39 @@ class FreeCADRPC:
         raise Fault(1, json.dumps(_err(result), default=str))
 
     def _create_document_gui(self, name):
+        self._policy.validate_name(name)
         doc = FreeCAD.newDocument(name)
+        if self._policy.restricted:
+            self._policy.created.append(doc)
         doc.recompute()
         FreeCAD.Console.PrintMessage(f"Document '{doc.Name}' created via RPC.\n")
         return {"success": True, "document_name": doc.Name}
 
     def _create_object_gui(self, doc_name, obj: Object):
+        if self._policy.restricted:
+            if obj.analysis is not None:
+                return denied("Analysis membership is unavailable in restricted mode")
+            self._policy.require_mutable(FreeCAD.getDocument(doc_name))
+            self._policy.validate_name(obj.name)
+            self._policy.validate_properties(obj.type, obj.properties)
         return create_object_gui(doc_name, obj)
 
     def _edit_object_gui(self, doc_name: str, obj: Object):
+        if self._policy.restricted:
+            doc = FreeCAD.getDocument(doc_name)
+            self._policy.require_mutable(doc)
+            target = doc.getObject(obj.name)
+            if target is None:
+                return denied("Object not found")
+            self._policy.validate_properties(target.TypeId, obj.properties)
         return edit_object_gui(doc_name, obj)
 
     def _run_fem_analysis_gui(self, doc_name: str, analysis_name: str):
         return _run_fem_analysis(doc_name, analysis_name)
 
     def _delete_object_gui(self, doc_name: str, obj_name: str):
+        if self._policy.restricted:
+            self._policy.require_mutable(FreeCAD.getDocument(doc_name))
         try:
             doc = FreeCAD.getDocument(doc_name)
         except Exception:
@@ -734,7 +796,7 @@ def start_rpc_server(port: int = 9875) -> str:
     try:
         init_waker()
         start_heartbeat()
-        server.register_instance(FreeCADRPC())
+        server.register_instance(FreeCADRPC(settings=settings))
         thread = threading.Thread(target=server.serve_forever, daemon=True)
         thread.start()
     except Exception:

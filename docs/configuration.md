@@ -1,5 +1,8 @@
 # Configuration
 
+For optional document and tool restrictions, see [Restricted mode](restricted-mode.md).
+The default trusted mode retains Python execution.
+
 [Back to README](../README.md) · [Installation](installation.md) · [Tools](tools.md)
 
 ## Auto-start RPC server

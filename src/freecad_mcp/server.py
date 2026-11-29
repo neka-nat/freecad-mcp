@@ -66,6 +66,28 @@ FemTimeout = Annotated[int, Field(strict=True, gt=0, le=2**31 - 1)]
 
 state = ServerState()
 
+RESTRICTED_TOOLS = frozenset({
+    "execute_code", "execute_code_async", "execute_code_headless",
+    "run_fem_analysis", "reload_document", "insert_part_from_library",
+    "get_parts_list", "get_async_status",
+})
+_registered_tool_functions: dict[str, Callable[..., Any]] = {}
+_tools_restricted = False
+
+
+def configure_restricted_mode(enabled: bool) -> None:
+    """Configure discovery before serving; tool wrappers also enforce admission."""
+    global _tools_restricted
+    state.restricted_mode = enabled
+    if enabled == _tools_restricted:
+        return
+    for name in RESTRICTED_TOOLS:
+        if enabled:
+            mcp.remove_tool(name)
+        else:
+            mcp.tool(structured_output=False)(_registered_tool_functions[name])
+    _tools_restricted = enabled
+
 
 @asynccontextmanager
 async def server_lifespan(server: FastMCP) -> AsyncIterator[Dict[str, Any]]:
@@ -155,6 +177,9 @@ def tool(fn: Callable[..., ToolResponse]) -> Callable[..., ToolResponse | CallTo
 
     @functools.wraps(fn)
     def wrapper(*args: Any, **kwargs: Any) -> ToolResponse | CallToolResult:
+        if state.restricted_mode and fn.__name__ in RESTRICTED_TOOLS:
+            return CallToolResult(content=[TextContent(type="text", text=
+                f"RESTRICTED_MODE: {fn.__name__} is disabled; no operation started.")], isError=True)
         response = fn(*args, **kwargs)
         is_error = isinstance(response, ErrorResponse)
         with state.lock:
@@ -175,6 +200,7 @@ def tool(fn: Callable[..., ToolResponse]) -> Callable[..., ToolResponse | CallTo
             return await _run_headless_tool(call, limiter)
         return await anyio.to_thread.run_sync(call, limiter=limiter)
 
+    _registered_tool_functions[fn.__name__] = async_wrapper
     mcp.tool(structured_output=False)(async_wrapper)
     return wrapper
 
@@ -183,6 +209,8 @@ def get_freecad_connection() -> FreeCADConnection:
     current = state
     with current.lock:
         cached = current.freecad_connection
+        if cached is not None:
+            cached.restricted_mode = current.restricted_mode
     # Only initial callers wait for admission. A cached client remains usable
     # while another caller refreshes its compatibility information.
     if not current.connection_lock.acquire(blocking=cached is None):
@@ -201,6 +229,7 @@ def _check_freecad_connection(current: ServerState) -> FreeCADConnection:
         host, token = current.rpc_host, current.auth_token
     if connection is None:
         connection = FreeCADConnection(host=host, port=9875, token=token)
+        connection.restricted_mode = current.restricted_mode
         try:
             # ping() raises, rather than returning False, when nothing listens.
             reachable = connection.ping()
@@ -929,6 +958,11 @@ def run_fem_analysis(
 
 @mcp.prompt()
 def asset_creation_strategy() -> str:
+    if state.restricted_mode:
+        return ("Use create_document, create_object, edit_object and delete_object. "
+                "Restricted mode permits only native Part::Box, Cylinder, Cone, Sphere and Torus "
+                "with numeric dimensions, Label and structured Placement. Use only documents "
+                "returned by list_documents. Python, file loading and solvers are unavailable.")
     return ASSET_CREATION_STRATEGY
 
 
@@ -957,6 +991,7 @@ def main():
     import os
 
     parser = argparse.ArgumentParser()
+    parser.add_argument("--restricted", action="store_true", help="Disable Python/headless/FEM and require an owner-configured restricted FreeCAD addon")
     parser.add_argument("--only-text-feedback", action="store_true", help="Only return text feedback")
     parser.add_argument("--host", type=_validate_host, default="localhost", help="Host address of the FreeCAD RPC server to connect to (default: localhost)")
     parser.add_argument(
@@ -1002,6 +1037,10 @@ def main():
         "(-p 127.0.0.1:PORT:PORT). Also enabled by FREECAD_MCP_ALLOW_INSECURE_REMOTE=1.",
     )
     args = parser.parse_args()
+    restricted_env = os.environ.get("FREECAD_MCP_RESTRICTED", "0")
+    if restricted_env not in {"0", "1"}:
+        parser.error("FREECAD_MCP_RESTRICTED must be 0 or 1")
+    configure_restricted_mode(args.restricted or restricted_env == "1")
     listen_token = args.listen_token or os.environ.get("FREECAD_MCP_LISTEN_TOKEN") or None
     if args.transport == "stdio":
         given = [
