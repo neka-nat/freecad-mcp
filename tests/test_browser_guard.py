@@ -110,3 +110,44 @@ def test_remote_mode_accepts_any_host_but_still_refuses_browsers() -> None:
         headers(Content_Type="text/xml", Host="freecad.lan", Origin="null"), False
     ) == (403, "requests from web pages are not accepted")
     assert reject(headers(Content_Type="text/plain", Host="freecad.lan"), False)[0] == 415
+
+
+@pytest.mark.parametrize(
+    "bad_host",
+    [
+        "[::1]attacker.example",
+        "[::1",
+        "[::1]:notaport",
+        "[::1]:0",
+        "[::1]:65536",
+        "localhost:evil",
+        "localhost:9875@attacker.example",
+        "127.0.0.1:evil",
+        "localhost..",
+        "127.0.0.1.",
+        "localhost:0",
+        "localhost:99999",
+        "",
+    ],
+)
+def test_local_mode_rejects_malformed_or_spoofed_host_headers(bad_host: str) -> None:
+    rejection = ip_filter().browser_request_rejection(
+        headers(Content_Type="text/xml", Host=bad_host),
+        loopback_only=True,
+    )
+    assert rejection is not None and rejection[0] == 403
+
+
+def test_duplicate_host_and_content_type_headers_are_rejected() -> None:
+    reject = ip_filter().browser_request_rejection
+
+    dup_host = headers(Content_Type="text/xml")
+    dup_host["Host"] = "localhost:9875"
+    dup_host["Host"] = "attacker.example:9875"
+    assert reject(dup_host, loopback_only=True)[0] == 403
+
+    dup_ctype = headers(Host="localhost:9875")
+    dup_ctype["Content-Type"] = "text/xml"
+    dup_ctype["Content-Type"] = "text/plain"
+    assert reject(dup_ctype, loopback_only=True)[0] == 415
+    assert reject(dup_ctype, loopback_only=False)[0] == 415
