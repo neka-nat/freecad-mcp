@@ -1,4 +1,4 @@
-"""Version handshake between the MCP server and the FreeCAD addon (#145)."""
+"""CLI version reporting and the version handshake with the FreeCAD addon."""
 
 import importlib.util
 from importlib.metadata import version
@@ -83,6 +83,21 @@ def test_addon_and_server_share_protocol_and_package_version() -> None:
     addon = load_addon_version()
     assert addon.PROTOCOL_VERSION == PROTOCOL_VERSION
     assert addon.__version__ == version("freecad-mcp")
+
+
+def test_cli_version_exits_before_server_configuration(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setattr("sys.argv", ["freecad-mcp", "--version"])
+    monkeypatch.setenv("FREECAD_MCP_RESTRICTED", "invalid")
+
+    with pytest.raises(SystemExit) as exit_info:
+        server.main()
+
+    assert exit_info.value.code == 0
+    output = capsys.readouterr()
+    assert output.out == f"freecad-mcp {version('freecad-mcp')}\n"
+    assert output.err == ""
 
 
 def test_copied_addon_reads_its_own_metadata(tmp_path: Path) -> None:
