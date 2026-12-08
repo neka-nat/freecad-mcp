@@ -237,3 +237,20 @@ def test_parse_command_uses_windows_rules(monkeypatch: pytest.MonkeyPatch) -> No
 def test_windows_command_rejects_unclosed_quote() -> None:
     with pytest.raises(ValueError, match="Unclosed quote"):
         headless._split_windows_command('"C:\\Program Files\\FreeCAD.exe')
+
+
+def test_snap_command_uses_snap_common_dir(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    # The snap `home` interface hides ~/.cache from a strictly confined snap.
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    d = headless._snap_script_dir(["/snap/bin/freecad.cmd", "--quiet"])
+    assert d == tmp_path / "snap" / "freecad" / "common" / "freecad-mcp" / "headless"
+    assert d.is_dir()
+
+
+@pytest.mark.parametrize("command", [
+    ["/usr/bin/freecadcmd"],
+    ["flatpak", "run", "--command=freecadcmd", "org.freecad.FreeCAD"],
+    ["/snap/freecad/current/usr/bin/freecadcmd"],
+])
+def test_non_snap_command_has_no_snap_dir(command: list[str]) -> None:
+    assert headless._snap_script_dir(command) is None
