@@ -113,6 +113,20 @@ def _script_dir() -> Path:
     return d
 
 
+def _snap_script_dir(command: list[str]) -> Path | None:
+    """Return a script directory a strictly confined snap can read, if any.
+
+    The snap ``home`` interface hides dot-directories such as ``~/.cache``, so
+    a snap command (``/snap/bin/<name>[.<app>]``) gets ``~/snap/<name>/common``.
+    """
+    exe = Path(command[0])
+    if exe.parent != Path("/snap/bin"):
+        return None
+    d = Path.home() / "snap" / exe.name.split(".", 1)[0] / "common" / "freecad-mcp" / "headless"
+    d.mkdir(parents=True, exist_ok=True)
+    return d
+
+
 def _clean(output: str | bytes | None) -> str:
     # TimeoutExpired retains captured bytes even when run(text=True) is used.
     # A timeout can also cut a multibyte character in half.
@@ -205,7 +219,7 @@ def run_headless(code: str, timeout: float, command: list[str] | None) -> dict[s
             "error": "freecadcmd not found: install FreeCAD, or pass --freecadcmd to freecad-mcp",
         }
     with tempfile.NamedTemporaryFile(
-        "w", suffix=".py", dir=_script_dir(), delete=False, encoding="utf-8"
+        "w", suffix=".py", dir=_snap_script_dir(command) or _script_dir(), delete=False, encoding="utf-8"
     ) as f:
         f.write(code)
         script = f.name
