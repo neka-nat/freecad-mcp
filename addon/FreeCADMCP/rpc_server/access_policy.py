@@ -20,6 +20,8 @@ PRIMITIVES = {
 BLOCKED_METHODS = {
     "execute_code", "execute_code_async", "run_fem_analysis",
     "reload_document", "insert_part_from_library", "get_parts_list", "get_async_status",
+    "create_spatial_comment", "list_spatial_comments", "update_spatial_comment",
+    "delete_spatial_comment", "confirm_spatial_comment_resolution", "get_current_selection_anchor",
 }
 SCOPED_METHODS = {
     "ping", "get_rpc_status", "get_task_status", "list_documents",

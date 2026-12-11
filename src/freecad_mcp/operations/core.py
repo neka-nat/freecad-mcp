@@ -335,6 +335,122 @@ def list_documents_operation(freecad: FreeCADConnection) -> ToolResponse:
         return error_response(f"Failed to list documents: {exc}")
 
 
+
+def create_spatial_comment_operation(
+    freecad: FreeCADConnection,
+    only_text_feedback: bool,
+    doc_name: str,
+    text: str,
+    anchor: dict[str, Any] | None = None,
+    kind: str = "edit_request",
+    author: str = "user",
+    thread_id: str | None = None,
+    capture_thumbnail: bool = False,
+    include_screenshot: bool = True,
+    view_name: str = "Isometric",
+) -> ToolResponse:
+    try:
+        data = {"text": text, "anchor": anchor, "kind": kind, "author": author}
+        if thread_id:
+            data["thread_id"] = thread_id
+        res = freecad.create_spatial_comment(doc_name, data)
+        if not res.get("success"):
+            return ErrorResponse(json_response(res))
+        skip_screenshot = only_text_feedback or not include_screenshot
+        screenshot = (
+            _optional_screenshot(freecad, view_name, doc_name)
+            if (capture_thumbnail or not skip_screenshot)
+            else None
+        )
+        if (
+            capture_thumbnail
+            and screenshot
+            and res.get("success")
+            and res.get("comment", {}).get("id")
+        ):
+            thumb_res = freecad.update_spatial_comment(
+                doc_name,
+                res["comment"]["id"],
+                {"thumbnail_png_base64": screenshot},
+            )
+            if thumb_res.get("success"):
+                res = thumb_res
+        response = json_response(res)
+        return add_screenshot_if_available(response, screenshot, skip_screenshot)
+    except Exception as e:
+        logger.error(f"Failed to create spatial comment: {str(e)}")
+        return error_response(f"Failed to create spatial comment: {str(e)}")
+
+
+def list_spatial_comments_operation(
+    freecad: FreeCADConnection,
+    doc_name: str,
+    status: str | None = None,
+    object_name: str | None = None,
+    include_resolved: bool = False,
+    thread_id: str | None = None,
+) -> ToolResponse:
+    try:
+        filters: dict[str, Any] = {"include_resolved": include_resolved}
+        if status:
+            filters["status"] = status
+        if object_name:
+            filters["object_name"] = object_name
+        if thread_id:
+            filters["thread_id"] = thread_id
+        res = freecad.list_spatial_comments(doc_name, filters)
+        response = json_response(res)
+        return response if res.get("success") else ErrorResponse(response)
+    except Exception as e:
+        logger.error(f"Failed to list spatial comments: {str(e)}")
+        return error_response(f"Failed to list spatial comments: {str(e)}")
+
+
+def propose_spatial_comment_resolution_operation(
+    freecad: FreeCADConnection,
+    doc_name: str,
+    comment_id: str,
+    resolution_note: str,
+) -> ToolResponse:
+    try:
+        res = freecad.update_spatial_comment(
+            doc_name,
+            comment_id,
+            {"status": "resolution_proposed", "resolution_note": resolution_note},
+        )
+        response = json_response(res)
+        return response if res.get("success") else ErrorResponse(response)
+    except Exception as e:
+        logger.error(f"Failed to propose spatial comment resolution: {str(e)}")
+        return error_response(f"Failed to propose spatial comment resolution: {str(e)}")
+
+
+def delete_spatial_comment_operation(
+    freecad: FreeCADConnection,
+    doc_name: str,
+    comment_id: str,
+) -> ToolResponse:
+    try:
+        res = freecad.delete_spatial_comment(doc_name, comment_id)
+        response = json_response(res)
+        return response if res.get("success") else ErrorResponse(response)
+    except Exception as e:
+        logger.error(f"Failed to delete spatial comment: {str(e)}")
+        return error_response(f"Failed to delete spatial comment: {str(e)}")
+
+
+def get_current_selection_anchor_operation(
+    freecad: FreeCADConnection, doc_name: str
+) -> ToolResponse:
+    try:
+        res = freecad.get_current_selection_anchor(doc_name)
+        response = json_response(res)
+        return response if res.get("success") else ErrorResponse(response)
+    except Exception as e:
+        logger.error(f"Failed to get current selection anchor: {str(e)}")
+        return error_response(f"Failed to get current selection anchor: {str(e)}")
+
+
 def get_rpc_status_operation(freecad: FreeCADConnection) -> ToolResponse:
     """Get bridge health through the GUI-independent RPC status method."""
     try:

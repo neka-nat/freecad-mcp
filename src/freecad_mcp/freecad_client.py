@@ -246,6 +246,27 @@ class FreeCADConnection:
     def list_documents(self) -> list[str]:
         return self._call("list_documents")
 
+    def create_spatial_comment(
+        self, doc_name: str, comment_data: dict[str, Any]
+    ) -> dict[str, Any]:
+        return self._call("create_spatial_comment", doc_name, comment_data)
+
+    def list_spatial_comments(
+        self, doc_name: str, filters: dict[str, Any] | None = None
+    ) -> dict[str, Any]:
+        return self._call("list_spatial_comments", doc_name, filters or {})
+
+    def update_spatial_comment(
+        self, doc_name: str, comment_id: str, patch: dict[str, Any]
+    ) -> dict[str, Any]:
+        return self._call("update_spatial_comment", doc_name, comment_id, patch)
+
+    def delete_spatial_comment(self, doc_name: str, comment_id: str) -> dict[str, Any]:
+        return self._call("delete_spatial_comment", doc_name, comment_id)
+
+    def get_current_selection_anchor(self, doc_name: str) -> dict[str, Any]:
+        return self._call("get_current_selection_anchor", doc_name)
+
     def run_fem_analysis(self, doc_name: str, analysis_name: str, timeout: int = 600) -> dict[str, Any]:
         if self.restricted_mode:
             raise PermissionError("RESTRICTED_MODE: FEM execution is disabled")

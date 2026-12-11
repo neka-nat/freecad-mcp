@@ -42,6 +42,8 @@ def rpc_module(monkeypatch: pytest.MonkeyPatch) -> Iterator[types.ModuleType]:
         freecad.listDocuments = lambda: {"Doc": document}
         freecad.closeDocument = lambda _name: None
         freecad.openDocument = lambda _path: document
+        # commands.py registers a spatial comment observer when it is imported.
+        freecad.addDocumentObserver = lambda _observer: None
         stubs = {
             "gui_dispatch": dispatch,
             "commands": types.SimpleNamespace(
@@ -373,6 +375,63 @@ def test_queries_fail_without_touching_a_wedged_document(
     rpc_module.FreeCAD.listDocuments = unexpected_read
     with pytest.raises(Fault, match="GUI_DISPATCH_STUCK.*execute_code"):
         getattr(rpc_module.FreeCADRPC(), method)(*args)
+
+
+@pytest.mark.parametrize("method,args", [
+    ("create_spatial_comment", ("Doc", {"text": "Check hole"})),
+    ("list_spatial_comments", ("Doc",)),
+    ("update_spatial_comment", ("Doc", "comment-1", {"text": "Updated"})),
+    ("delete_spatial_comment", ("Doc", "comment-1")),
+    ("confirm_spatial_comment_resolution", ("Doc", "comment-1")),
+    ("get_current_selection_anchor", ("Doc",)),
+])
+def test_spatial_comments_preserve_dispatch_generation_and_task_status(
+    rpc_module, monkeypatch, method, args,
+) -> None:
+    rpc = rpc_module.FreeCADRPC()
+    pending = {"success": False, "task_id": "pending-comment", "mutation_outcome": "unknown"}
+    calls = []
+
+    def dispatch(task, **kwargs):
+        calls.append(kwargs)
+        return pending
+
+    monkeypatch.setattr(rpc_module, "dispatch_to_gui", dispatch)
+    assert getattr(rpc, method)(*args) == pending
+    assert calls == [{"expected_generation": rpc._generation,
+                      "timeout": rpc.TIMEOUT, "operation_name": method}]
+    assert "pending-comment" in rpc._policy_task_ids
+
+
+def test_confirm_spatial_comment_resolution_uses_gui_dispatch(
+    rpc_module: types.ModuleType,
+) -> None:
+    rpc = rpc_module.FreeCADRPC()
+    dispatched: list[str] = []
+    original_dispatch = rpc_module.dispatch_to_gui
+
+    def dispatch(task, **kwargs):
+        dispatched.append(kwargs["operation_name"])
+        return original_dispatch(task, **kwargs)
+
+    def confirm(_self, doc_name: str, comment_id: str, note: str):
+        return {
+            "success": True,
+            "comment": {
+                "document": doc_name,
+                "id": comment_id,
+                "resolution_note": note,
+            },
+        }
+
+    rpc_module.dispatch_to_gui = dispatch
+    rpc_module.FreeCADRPC._confirm_spatial_comment_resolution_gui = confirm
+
+    result = rpc.confirm_spatial_comment_resolution("Doc", "comment-1", "Accepted")
+
+    assert result["success"] is True
+    assert result["comment"]["id"] == "comment-1"
+    assert dispatched == ["confirm_spatial_comment_resolution"]
 
 
 def test_status_and_document_reads_during_real_dispatch(
