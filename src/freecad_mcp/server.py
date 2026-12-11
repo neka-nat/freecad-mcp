@@ -1,7 +1,11 @@
 import functools
 import logging
+import xmlrpc.client
 from contextlib import asynccontextmanager
-from typing import Any, AsyncIterator, Callable, Dict, Literal
+from typing import Annotated, Any, AsyncIterator, Callable, Dict, Literal
+
+import anyio
+from pydantic import Field
 
 try:
     # mcp 1.x
@@ -11,9 +15,18 @@ except ImportError:
     # FastMCP to MCPServer; the API surface used here is unchanged.
     from mcp.server.mcpserver import Context
     from mcp.server.mcpserver import MCPServer as FastMCP
-from mcp.types import ImageContent, TextContent
+from mcp.types import CallToolResult, ImageContent, TextContent
 
 from .freecad_client import FreeCADConnection
+from .http_transport import (
+    DEFAULT_LISTEN_HOST,
+    DEFAULT_LISTEN_PORT,
+    UnsafeListenConfigError,
+    parse_listen_host,
+    parse_listen_port,
+    run_http,
+    validate_listen_config,
+)
 from .operations import (
     create_document_operation,
     create_object_operation,
@@ -29,6 +42,7 @@ from .operations import (
     get_objects_operation,
     get_parts_list_operation,
     get_async_status_operation,
+    get_task_status_operation,
     get_rpc_status_operation,
     get_view_operation,
     insert_part_from_library_operation,
@@ -39,7 +53,7 @@ from .operations import (
     run_fem_analysis_operation,
 )
 from .prompt_text import ASSET_CREATION_STRATEGY
-from .responses import ToolResponse
+from .responses import ErrorResponse, ToolResponse
 from .server_state import ServerState
 
 
@@ -52,22 +66,43 @@ logger.setLevel(logging.INFO)
 ViewName = Literal[
     "Isometric", "Front", "Top", "Right", "Back", "Left", "Bottom", "Dimetric", "Trimetric"
 ]
+PositiveTimeout = Annotated[float, Field(strict=True, gt=0, allow_inf_nan=False)]
+FemTimeout = Annotated[int, Field(strict=True, gt=0, le=2**31 - 1)]
 
 state = ServerState()
+
+RESTRICTED_TOOLS = frozenset({
+    "execute_code", "execute_code_async", "execute_code_headless",
+    "run_fem_analysis", "reload_document", "insert_part_from_library",
+    "get_parts_list", "get_async_status",
+    "create_spatial_comment", "list_spatial_comments",
+    "propose_spatial_comment_resolution", "delete_spatial_comment",
+    "get_current_selection_anchor",
+})
+_registered_tool_functions: dict[str, Callable[..., Any]] = {}
+_tools_restricted = False
+
+
+def configure_restricted_mode(enabled: bool) -> None:
+    """Configure discovery before serving; tool wrappers also enforce admission."""
+    global _tools_restricted
+    state.restricted_mode = enabled
+    if enabled == _tools_restricted:
+        return
+    for name in RESTRICTED_TOOLS:
+        if enabled:
+            mcp.remove_tool(name)
+        else:
+            mcp.tool(structured_output=False)(_registered_tool_functions[name])
+    _tools_restricted = enabled
 
 
 @asynccontextmanager
 async def server_lifespan(server: FastMCP) -> AsyncIterator[Dict[str, Any]]:
     try:
         logger.info("FreeCADMCP server starting up")
-        try:
-            _ = get_freecad_connection()
-            logger.info("Successfully connected to FreeCAD on startup")
-        except Exception as e:
-            logger.warning(f"Could not connect to FreeCAD on startup: {str(e)}")
-            logger.warning(
-                "Make sure the FreeCAD addon is running before using FreeCAD resources or tools"
-            )
+        # GUI RPC is optional for headless tools and tool discovery. Connect on
+        # the first RPC-backed call instead of blocking MCP initialization.
         yield {}
     finally:
         if state.freecad_connection:
@@ -84,33 +119,137 @@ mcp = FastMCP(
 )
 
 
-def tool(fn: Callable[..., ToolResponse]) -> Callable[..., ToolResponse]:
-    """Register ``fn`` as a tool whose next reply carries a pending version warning."""
+# RunVar gives each event loop its own limiters (including repeated SDK sessions).
+_control_limiter: anyio.lowlevel.RunVar[anyio.CapacityLimiter] = anyio.lowlevel.RunVar(
+    "freecad_control_limiter"
+)
+_heavy_limiter: anyio.lowlevel.RunVar[anyio.CapacityLimiter] = anyio.lowlevel.RunVar(
+    "freecad_heavy_limiter"
+)
+_CONTROL_TOOLS = {"get_rpc_status", "get_task_status", "get_async_status"}
+_HEAVY_TOOLS = {"execute_code", "execute_code_headless", "run_fem_analysis"}
+
+
+def _tool_limiter(name: str) -> anyio.CapacityLimiter | None:
+    """Reserve status capacity independently of long-running work."""
+    if name in _CONTROL_TOOLS:
+        slot = _control_limiter
+    elif name in _HEAVY_TOOLS:
+        slot = _heavy_limiter
+    else:
+        return None
+    try:
+        return slot.get()
+    except LookupError:
+        limiter = anyio.CapacityLimiter(4)
+        slot.set(limiter)
+        return limiter
+
+
+async def _run_headless_tool(
+    call: Callable[[], ToolResponse | CallToolResult], limiter: anyio.CapacityLimiter | None,
+) -> ToolResponse | CallToolResult:
+    """Signal subprocess cancellation, then join the worker before returning."""
+    from threading import Event
+    from .headless import cancellation_event
+
+    cancel = Event()
+    done = anyio.Event()
+    result: ToolResponse | CallToolResult = []
+
+    async def worker() -> None:
+        nonlocal result
+        try:
+            result = await anyio.to_thread.run_sync(call, limiter=limiter)
+        finally:
+            done.set()
+
+    token = cancellation_event.set(cancel)
+    try:
+        async with anyio.create_task_group() as tasks:
+            tasks.start_soon(worker)
+            try:
+                await done.wait()
+            finally:
+                cancel.set()
+    finally:
+        cancellation_event.reset(token)
+    return result
+
+
+def tool(fn: Callable[..., ToolResponse]) -> Callable[..., ToolResponse | CallToolResult]:
+    """Register ``fn`` as a tool whose next reply carries a pending version warning.
+
+    A failure returned as an ``ErrorResponse`` is sent with ``isError`` set.
+    """
 
     @functools.wraps(fn)
-    def wrapper(*args: Any, **kwargs: Any) -> ToolResponse:
+    def wrapper(*args: Any, **kwargs: Any) -> ToolResponse | CallToolResult:
+        if state.restricted_mode and fn.__name__ in RESTRICTED_TOOLS:
+            return CallToolResult(content=[TextContent(type="text", text=
+                f"RESTRICTED_MODE: {fn.__name__} is disabled; no operation started.")], isError=True)
         response = fn(*args, **kwargs)
-        notice, state.version_notice = state.version_notice, None
+        is_error = isinstance(response, ErrorResponse)
+        with state.lock:
+            notice, state.version_notice = state.version_notice, None
         if notice:
-            return [TextContent(type="text", text=f"Warning: {notice}"), *response]
+            response = [TextContent(type="text", text=f"Warning: {notice}"), *response]
+        if is_error:
+            return CallToolResult(content=list(response), isError=True)
         return response
 
-    return mcp.tool(structured_output=False)(wrapper)
+    @functools.wraps(fn)
+    async def async_wrapper(*args: Any, **kwargs: Any) -> ToolResponse | CallToolResult:
+        # SDK 1.x invokes synchronous tools on its event loop. Explicitly
+        # offload on both SDK versions so status and cancellation stay usable.
+        call = functools.partial(wrapper, *args, **kwargs)
+        limiter = _tool_limiter(fn.__name__)
+        if fn.__name__ == "execute_code_headless":
+            return await _run_headless_tool(call, limiter)
+        return await anyio.to_thread.run_sync(call, limiter=limiter)
+
+    _registered_tool_functions[fn.__name__] = async_wrapper
+    mcp.tool(structured_output=False)(async_wrapper)
+    return wrapper
 
 
 def get_freecad_connection() -> FreeCADConnection:
-    """Get or create a persistent FreeCAD connection.
+    current = state
+    with current.lock:
+        cached = current.freecad_connection
+        if cached is not None:
+            cached.restricted_mode = current.restricted_mode
+    # Only initial callers wait for admission. A cached client remains usable
+    # while another caller refreshes its compatibility information.
+    if not current.connection_lock.acquire(blocking=cached is None):
+        assert cached is not None
+        return cached
+    try:
+        return _check_freecad_connection(current)
+    finally:
+        current.connection_lock.release()
 
-    The connection is cached only after FreeCAD answers, so a server started
-    before FreeCAD checks the addon version on the first call that reaches it.
-    """
-    if state.freecad_connection is None:
-        connection = FreeCADConnection(host=state.rpc_host, port=9875)
+
+def _check_freecad_connection(current: ServerState) -> FreeCADConnection:
+    """Check the connection without holding the reply/state lock during I/O."""
+    with current.lock:
+        connection = current.freecad_connection
+        host, token = current.rpc_host, current.auth_token
+    if connection is None:
+        connection = FreeCADConnection(host=host, port=9875, token=token)
+        connection.restricted_mode = current.restricted_mode
         try:
             # ping() raises, rather than returning False, when nothing listens.
             reachable = connection.ping()
         except Exception as e:
             connection.disconnect()
+            if isinstance(e, xmlrpc.client.ProtocolError) and e.errcode == 401:
+                raise Exception(
+                    "FreeCAD rejected the connection: the addon requires an auth "
+                    "token, and none or a different one was given. Pass the token "
+                    "set with 'Set Auth Token' in FreeCAD through the "
+                    "FREECAD_MCP_TOKEN environment variable or --auth-token."
+                ) from e
             raise Exception(
                 f"Failed to connect to FreeCAD ({e}). Make sure the FreeCAD addon is running."
             ) from e
@@ -120,11 +259,15 @@ def get_freecad_connection() -> FreeCADConnection:
             raise Exception(
                 "Failed to connect to FreeCAD. Make sure the FreeCAD addon is running."
             )
-        state.version_notice = connection.check_addon_version()
-        if state.version_notice:
-            logger.warning(state.version_notice)
-        state.freecad_connection = connection
-    return state.freecad_connection
+    notice = connection.check_addon_version()
+    with current.lock:
+        current.freecad_connection = connection
+        if notice != current.last_version_notice:
+            current.version_notice = notice
+            current.last_version_notice = notice
+            if notice:
+                logger.warning(notice)
+    return connection
 
 
 @tool
@@ -155,7 +298,7 @@ def create_object(
     obj_type: str,
     obj_name: str,
     analysis_name: str | None = None,
-    obj_properties: dict[str, Any] = None,
+    obj_properties: dict[str, Any] | None = None,
     include_screenshot: bool = True,
     view_name: ViewName = "Isometric",
 ) -> list[TextContent | ImageContent]:
@@ -164,10 +307,10 @@ def create_object(
     ``obj_type`` must name a type registered in FreeCAD's C++ type system, such
     as "Part::", "PartDesign::" or "Fem::" types. A number of FreeCAD features
     are implemented in Python rather than C++ and so are not registered types;
-    of those, these are supported here through dedicated factories, and each
-    requires the properties listed beside it:
+    of those, these are supported here through dedicated factories. They accept
+    the properties listed beside them (required for Draft factories):
 
-        Part::Tube        InnerRadius, OuterRadius, Height
+        Part::Tube        InnerRadius, OuterRadius, Height (optional; defaults 2, 5, 10 mm)
         Draft::Circle     Radius
         Draft::Rectangle  Length, Height
         Draft::Polygon    FacesNumber, Radius
@@ -261,17 +404,17 @@ def create_object(
         {
             "doc_name": "MyFEMAnalysis",
             "obj_name": "FemAnalysis",
-            "obj_type": "Fem::AnalysisPython",
+            "obj_type": "Fem::AnalysisPython"
         }
         ```
 
         If you want to create a FEM constraint, you can use the following data.
         ```json
         {
-            "doc_name": "MyFEMConstraint",
+            "doc_name": "MyFEMAnalysis",
             "obj_name": "FemConstraint",
             "obj_type": "Fem::ConstraintFixed",
-            "analysis_name": "MyFEMAnalysis",
+            "analysis_name": "FemAnalysis",
             "obj_properties": {
                 "References": [
                     {
@@ -289,13 +432,13 @@ def create_object(
             "doc_name": "MyFEMAnalysis",
             "obj_name": "FemMechanicalMaterial",
             "obj_type": "Fem::MaterialCommon",
-            "analysis_name": "MyFEMAnalysis",
+            "analysis_name": "FemAnalysis",
             "obj_properties": {
                 "Material": {
                     "Name": "MyMaterial",
                     "Density": "7900 kg/m^3",
-                    "YoungModulus": "210 GPa",
-                    "PoissonRatio": 0.3
+                    "YoungsModulus": "210 GPa",
+                    "PoissonRatio": "0.3"
                 }
             }
         }
@@ -307,10 +450,10 @@ def create_object(
         the legacy `ElementSizeMax/Min` keys are also accepted.
         ```json
         {
-            "doc_name": "MyFEMMesh",
+            "doc_name": "MyFEMAnalysis",
             "obj_name": "FemMesh",
             "obj_type": "Fem::FemMeshGmsh",
-            "analysis_name": "MyFEMAnalysis",
+            "analysis_name": "FemAnalysis",
             "obj_properties": {
                 "Shape": "MyObject",
                 "CharacteristicLengthMax": 10,
@@ -423,7 +566,8 @@ def execute_code_async(ctx: Context, code: str) -> list[TextContent]:
 
     Scripts share a live namespace. Saved functions can use commit() in later
     async calls; calling it from execute_code or a GUI callback raises immediately.
-    Coordinate concurrent scripts that intentionally modify the same variables.
+    Only one shared-namespace script is admitted at a time. Overlapping scripts
+    return SCRIPT_BUSY without starting; status and document tools remain usable.
 
     commit() queues fn on the GUI thread, waits for it, and raises RuntimeError if
     dispatch fails or times out. Example:
@@ -466,7 +610,7 @@ def execute_code_async(ctx: Context, code: str) -> list[TextContent]:
 
 
 @tool
-def execute_code_headless(ctx: Context, code: str, timeout: float = 600) -> list[TextContent]:
+def execute_code_headless(ctx: Context, code: str, timeout: PositiveTimeout = 600) -> list[TextContent]:
     """Run a FreeCAD Python script in a separate headless `freecadcmd` process.
 
     Use this for OCCT work that can crash or block FreeCAD: helical threads
@@ -495,6 +639,19 @@ def execute_code_headless(ctx: Context, code: str, timeout: float = 600) -> list
 
 
 @tool
+def get_task_status(ctx: Context, task_id: str | None = None) -> list[TextContent]:
+    """Poll a timed-out GUI operation without waiting for the GUI thread.
+
+    Omit task_id to list pending work and the last 20 completed operations.
+    A timed_out_running task can still mutate the document. Wait for its final
+    result before retrying. History is in-memory and resets when FreeCAD exits;
+    large result previews are capped at 65,536 serialized characters and marked
+    result_truncated.
+    """
+    return get_task_status_operation(get_freecad_connection(), task_id)
+
+
+@tool
 def get_async_status(ctx: Context, job_id: str = "") -> list[TextContent]:
     """Report the state of background jobs started by execute_code_async.
 
@@ -517,7 +674,8 @@ def execute_code(
     code: str,
     include_screenshot: bool = True,
     view_name: ViewName = "Isometric",
-    timeout: float | None = None,
+    timeout: PositiveTimeout | None = None,
+    rollback: bool = False,
 ) -> list[TextContent | ImageContent]:
     """Execute arbitrary Python code in FreeCAD.
 
@@ -534,9 +692,15 @@ def execute_code(
             Raise it for slow work that must
             run on the GUI thread, such as importing or exporting a large STEP
             assembly. Without it the call reports a timeout while the task keeps
-            running, and the result is lost even though the work finishes. Prefer
+            running; poll get_task_status using the returned task_id for the late result. Prefer
             execute_code_async for heavy pure-geometry work that touches neither
             the document nor the GUI.
+        rollback: Run the code as one transaction in every open document
+            (default False). On failure, attempt to restore undo-recorded
+            changes. Manipulating transactions or undo history returns
+            cleanup_incomplete; inspect before retrying. Variables, files,
+            view settings and closed documents are not restored. Existing
+            pending document transactions must be finished first.
 
     Returns:
         A message indicating the success or failure of the code execution, the output of the code execution, and a screenshot of the object.
@@ -548,6 +712,7 @@ def execute_code(
         include_screenshot,
         view_name,
         timeout,
+        rollback,
     )
 
 
@@ -573,8 +738,10 @@ def get_view(
         - "Bottom"
         - "Dimetric"
         - "Trimetric"
-        width: The width of the screenshot in pixels. If not specified, uses the viewport width.
-        height: The height of the screenshot in pixels. If not specified, uses the viewport height.
+        width: Requested width in pixels. With both dimensions omitted, the
+            viewport is scaled to a maximum edge of 1024 pixels. If only one
+            dimension is omitted, that dimension uses the viewport size.
+        height: Requested height in pixels, following the same sizing rules.
         focus_object: The name of the object to focus on. If not specified, fits all objects in the view.
 
     Returns:
@@ -696,6 +863,10 @@ def reload_document(ctx: Context, doc_name: str) -> list[TextContent]:
     Returns:
         A message confirming the document was reloaded, or describing
         the failure (document not loaded, no associated file, etc).
+        FreeCAD names the reopened document after the file stem, which
+        can differ from ``doc_name`` ("HandleConcept3D" saved as
+        handle-concept-3d.FCStd reopens as handle_concept_3d); the reply
+        names the document you should use from then on.
 
     Examples:
         ```json
@@ -735,25 +906,39 @@ def run_fem_analysis(
     ctx: Context,
     doc_name: str,
     analysis_name: str,
-    timeout: int = 600,
+    timeout: FemTimeout = 600,
     include_screenshot: bool = True,
     view_name: ViewName = "Isometric",
 ) -> list[TextContent | ImageContent]:
     """Run the CalculiX solver on an existing Fem::FemAnalysis container and return summary results.
 
-    Prerequisites in the document:
+    Prerequisites in the document, all created with `create_object`:
     - A Part-derived solid (e.g. Part::Box, PartDesign::Body) acting as the geometry.
-    - A Fem::AnalysisPython container created via `create_object`.
-    - A Fem::MaterialCommon assigned to the geometry, added to the analysis.
-    - A Fem::FemMeshGmsh referencing the geometry, added to the analysis (the
-      mesh is generated automatically when created via `create_object`).
+    - A Fem::AnalysisPython container.
+    - A material: type "Fem::MaterialCommon" with analysis_name set (built with
+      ObjectsFem.makeMaterialSolid) and its Material given as a dict with units,
+      e.g. {"Name": "Steel", "YoungsModulus": "210 GPa", "PoissonRatio": "0.3",
+      "Density": "7900 kg/m^3"}. A dict read from the material library can
+      come back empty; give the values.
+    - A mesh: type "Fem::FemMeshGmsh" with analysis_name, Shape (the geometry)
+      and CharacteristicLengthMax / CharacteristicLengthMin; it is generated
+      when created. A section needs several elements across its thickness,
+      or bending stress comes out far too low.
     - At least one Fem::ConstraintFixed and one Fem::ConstraintForce (or
-      ConstraintPressure) bound to faces of the geometry, added to the analysis.
+      ConstraintPressure) whose References are faces of the geometry.
+    - Set Force with its unit, e.g. "1000 N": create_object/edit_object reject
+      unitless values. In existing documents and execute_code, a plain number
+      uses millinewtons, so Force = 1000 applies 1 N. The force acts along the
+      normal of the loaded face unless Direction links an edge or face;
+      Reversed flips it.
 
-    A SolverCcxTools is auto-created if the analysis has none.
+    A SolverCcxTools is auto-created if the analysis has none. The reply
+    lists mechanical loads captured in the same GUI operation as the solve
+    (in N and MPa, with faces and direction). A failed load read stops the solve.
+    Direction can be set to {"object_name": "Beam", "edge": "Edge1"}.
 
-    The solver runs synchronously on the FreeCAD GUI thread and blocks all
-    other RPC calls for its duration; do not fan out parallel requests.
+    The solver runs synchronously on the FreeCAD GUI thread. Other document
+    operations queue behind it; get_rpc_status and get_async_status remain available.
 
     Returns max von Mises stress (MPa), max/min displacement (mm), node count,
     and the working directory CalculiX wrote to. On failure, returns the
@@ -779,7 +964,7 @@ def run_fem_analysis(
     )
 
 
-@mcp.tool(structured_output=False)
+@tool
 def create_spatial_comment(
     ctx: Context,
     doc_name: str,
@@ -823,7 +1008,7 @@ def create_spatial_comment(
     )
 
 
-@mcp.tool(structured_output=False)
+@tool
 def list_spatial_comments(
     ctx: Context,
     doc_name: str,
@@ -831,7 +1016,7 @@ def list_spatial_comments(
     object_name: str | None = None,
     include_resolved: bool = False,
     thread_id: str | None = None,
-) -> list[TextContent]:
+) -> ToolResponse:
     """List spatial feedback comments for a FreeCAD document."""
     return list_spatial_comments_operation(
         get_freecad_connection(),
@@ -843,13 +1028,13 @@ def list_spatial_comments(
     )
 
 
-@mcp.tool(structured_output=False)
+@tool
 def propose_spatial_comment_resolution(
     ctx: Context,
     doc_name: str,
     comment_id: str,
     resolution_note: str,
-) -> list[TextContent]:
+) -> ToolResponse:
     """Mark a comment as resolution_proposed. A user must confirm final resolution in FreeCAD."""
     return propose_spatial_comment_resolution_operation(
         get_freecad_connection(),
@@ -859,24 +1044,29 @@ def propose_spatial_comment_resolution(
     )
 
 
-@mcp.tool(structured_output=False)
+@tool
 def delete_spatial_comment(
     ctx: Context, doc_name: str, comment_id: str
-) -> list[TextContent]:
+) -> ToolResponse:
     """Delete a spatial feedback comment."""
     return delete_spatial_comment_operation(
         get_freecad_connection(), doc_name, comment_id
     )
 
 
-@mcp.tool(structured_output=False)
-def get_current_selection_anchor(ctx: Context, doc_name: str) -> list[TextContent]:
+@tool
+def get_current_selection_anchor(ctx: Context, doc_name: str) -> ToolResponse:
     """Return the current FreeCAD selection as a reusable spatial comment anchor."""
     return get_current_selection_anchor_operation(get_freecad_connection(), doc_name)
 
 
 @mcp.prompt()
 def asset_creation_strategy() -> str:
+    if state.restricted_mode:
+        return ("Use create_document, create_object, edit_object and delete_object. "
+                "Restricted mode permits only native Part::Box, Cylinder, Cone, Sphere and Torus "
+                "with numeric dimensions, Label and structured Placement. Use only documents "
+                "returned by list_documents. Python, file loading and solvers are unavailable.")
     return ASSET_CREATION_STRATEGY
 
 
@@ -890,26 +1080,103 @@ def _validate_host(value: str) -> str:
 
     import validators
 
-    if validators.ipv4(value) or validators.ipv6(value) or validators.hostname(value):
+    if validators.ipv6(value):
+        raise argparse.ArgumentTypeError("IPv6 is not supported by the addon listener; use IPv4 or a hostname resolving to IPv4")
+    if validators.ipv4(value) or validators.hostname(value):
         return value
     raise argparse.ArgumentTypeError(
-        f"Invalid host: '{value}'. Must be a valid IP address or hostname."
+        f"Invalid host: '{value}'. Must be a valid IPv4 address or hostname."
     )
 
 
 def main():
     """Run the MCP server"""
     import argparse
+    import os
 
     parser = argparse.ArgumentParser()
+    parser.add_argument("--restricted", action="store_true", help="Disable Python/headless/FEM and require an owner-configured restricted FreeCAD addon")
     parser.add_argument("--only-text-feedback", action="store_true", help="Only return text feedback")
     parser.add_argument("--host", type=_validate_host, default="localhost", help="Host address of the FreeCAD RPC server to connect to (default: localhost)")
+    parser.add_argument(
+        "--auth-token",
+        default=None,
+        help="Auth token the FreeCAD RPC server requires (falls back to the "
+        "FREECAD_MCP_TOKEN environment variable, which is preferable because "
+        "other users can read command-line arguments; omit if the addon has "
+        "no token set)",
+    )
     parser.add_argument("--freecadcmd", default=None, help="Command that starts headless FreeCAD for execute_code_headless, e.g. 'flatpak run --command=freecadcmd org.freecad.FreeCAD' (default: auto-detect PATH, then Flatpak)")
+    parser.add_argument(
+        "--transport",
+        choices=["stdio", "streamable-http", "sse"],
+        default="stdio",
+        help="How MCP clients connect to this server (default: stdio). HTTP modes "
+        "listen on loopback only unless --listen-host says otherwise.",
+    )
+    parser.add_argument("--listen-host", type=parse_listen_host, default=None, help=f"Address to listen on for HTTP transports (default: {DEFAULT_LISTEN_HOST}). A non-loopback address requires a listen token.")
+    parser.add_argument("--listen-port", type=parse_listen_port, default=None, help=f"Port to listen on for HTTP transports (default: {DEFAULT_LISTEN_PORT})")
+    parser.add_argument(
+        "--listen-token",
+        default=None,
+        help="Bearer token HTTP clients must send (falls back to the "
+        "FREECAD_MCP_LISTEN_TOKEN environment variable, which is preferable "
+        "because other users can read command-line arguments). Required when "
+        "listening on a non-loopback address.",
+    )
+    parser.add_argument(
+        "--allowed-host",
+        action="append",
+        default=[],
+        metavar="HOST[:PORT]",
+        help="Extra Host header value to accept for HTTP transports (repeatable). "
+        "Loopback names are always accepted.",
+    )
+    parser.add_argument(
+        "--allow-insecure-remote",
+        action="store_true",
+        default=os.environ.get("FREECAD_MCP_ALLOW_INSECURE_REMOTE") == "1",
+        help="Allow listening on a non-loopback address without a token. Intended "
+        "for containers whose published port is restricted to the host's loopback "
+        "(-p 127.0.0.1:PORT:PORT). Also enabled by FREECAD_MCP_ALLOW_INSECURE_REMOTE=1.",
+    )
     args = parser.parse_args()
+    restricted_env = os.environ.get("FREECAD_MCP_RESTRICTED", "0")
+    if restricted_env not in {"0", "1"}:
+        parser.error("FREECAD_MCP_RESTRICTED must be 0 or 1")
+    configure_restricted_mode(args.restricted or restricted_env == "1")
+    listen_token = args.listen_token or os.environ.get("FREECAD_MCP_LISTEN_TOKEN") or None
+    if args.transport == "stdio":
+        given = [
+            flag
+            for flag, value in (
+                ("--listen-host", args.listen_host),
+                ("--listen-port", args.listen_port),
+                ("--listen-token", args.listen_token),
+                ("--allowed-host", args.allowed_host),
+                ("--allow-insecure-remote", args.allow_insecure_remote),
+            )
+            if value
+        ]
+        if given:
+            parser.error(f"{', '.join(given)} only apply to --transport streamable-http or sse")
+    listen_host = args.listen_host or DEFAULT_LISTEN_HOST
+    listen_port = args.listen_port or DEFAULT_LISTEN_PORT
+    if args.transport != "stdio":
+        try:
+            validate_listen_config(listen_host, listen_token, args.allow_insecure_remote)
+        except UnsafeListenConfigError as e:
+            parser.error(str(e))
     state.only_text_feedback = args.only_text_feedback
     state.rpc_host = args.host
+    state.auth_token = args.auth_token or os.environ.get("FREECAD_MCP_TOKEN") or None
     from .headless import parse_command
     state.freecadcmd = parse_command(args.freecadcmd)
     logger.info(f"Only text feedback: {state.only_text_feedback}")
     logger.info(f"Connecting to FreeCAD RPC server at: {state.rpc_host}")
-    mcp.run()
+    if state.auth_token:
+        logger.info("Auth token configured for RPC connection")
+    if args.transport == "stdio":
+        mcp.run()
+    else:
+        run_http(mcp, args.transport, listen_host, listen_port, listen_token, args.allowed_host, args.allow_insecure_remote)

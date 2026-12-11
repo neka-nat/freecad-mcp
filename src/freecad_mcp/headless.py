@@ -6,6 +6,9 @@ unsaved document; here it only kills the helper process, and the caller gets
 the exit status and the script's output back.
 """
 
+from contextvars import ContextVar
+from threading import Event
+import time
 import logging
 import math
 import os
@@ -14,6 +17,7 @@ import shlex
 import shutil
 import signal
 import subprocess
+import sys
 import tempfile
 from pathlib import Path
 from typing import Any
@@ -21,7 +25,17 @@ from typing import Any
 logger = logging.getLogger("FreeCADMCPserver")
 
 FLATPAK_APP = "org.freecad.FreeCAD"
-_NOISE = ("%)", "Importing project files", "Postprocessing", "FreeCAD 1.", "(C) 2001", "LGPL")
+cancellation_event: ContextVar[Event | None] = ContextVar("headless_cancellation", default=None)
+
+
+class HeadlessCancelled(RuntimeError):
+    """The caller cancelled this headless invocation."""
+
+
+def _check_cancelled() -> None:
+    event = cancellation_event.get()
+    if event is not None and event.is_set():
+        raise HeadlessCancelled("Headless execution cancelled; prior file writes are not undone")
 
 
 def detect_freecadcmd() -> list[str] | None:
@@ -33,9 +47,7 @@ def detect_freecadcmd() -> list[str] | None:
     flatpak = shutil.which("flatpak")
     if flatpak:
         try:
-            probe = subprocess.run(
-                [flatpak, "info", FLATPAK_APP], capture_output=True, timeout=30
-            )
+            probe = _run_process([flatpak, "info", FLATPAK_APP], timeout=30)
         except (OSError, subprocess.TimeoutExpired):
             return None
         if probe.returncode == 0:
@@ -44,7 +56,54 @@ def detect_freecadcmd() -> list[str] | None:
 
 
 def parse_command(value: str | None) -> list[str] | None:
-    return shlex.split(value) if value else None
+    if not value:
+        return None
+    # --freecadcmd can be an executable path already passed as one CLI argument.
+    # Shell splitting would consume Windows backslashes and split its spaces.
+    try:
+        if Path(value).is_file():
+            return [value]
+    except OSError:
+        # A command line can be an invalid/overlong filename on some platforms.
+        pass
+    return _split_windows_command(value) if sys.platform == "win32" else shlex.split(value)
+
+
+def _split_windows_command(value: str) -> list[str]:
+    """Split Windows argv quoting, preserving literal path backslashes."""
+    args: list[str] = []
+    i = 0
+    while i < len(value):
+        while i < len(value) and value[i] in " \t":
+            i += 1
+        if i == len(value):
+            break
+        arg: list[str] = []
+        quoted = False
+        while i < len(value) and (quoted or value[i] not in " \t"):
+            slashes = 0
+            while i < len(value) and value[i] == "\\":
+                slashes += 1
+                i += 1
+            if i < len(value) and value[i] == '"':
+                arg.extend("\\" * (slashes // 2))
+                if slashes % 2:
+                    arg.append('"')
+                elif quoted and i + 1 < len(value) and value[i + 1] == '"':
+                    arg.append('"')
+                    i += 1
+                else:
+                    quoted = not quoted
+                i += 1
+            else:
+                arg.extend("\\" * slashes)
+                if i < len(value) and (quoted or value[i] not in " \t"):
+                    arg.append(value[i])
+                    i += 1
+        if quoted:
+            raise ValueError("Unclosed quote in Windows command")
+        args.append("".join(arg))
+    return args
 
 
 def _script_dir() -> Path:
@@ -61,22 +120,88 @@ def _clean(output: str | bytes | None) -> str:
         return ""
     if isinstance(output, bytes):
         output = output.decode("utf-8", errors="replace")
-    lines = [ln for ln in output.splitlines() if ln.strip() and not any(n in ln for n in _NOISE)]
-    return "\n".join(lines)
+    return output.rstrip("\r\n")
+
+
+def _terminate_process_tree(proc: subprocess.Popen) -> None:
+    """Stop this invocation's process group/tree, including ordinary children."""
+    if os.name == "nt":
+        # Windows has no killpg. taskkill /T includes descendants of this PID.
+        killed = subprocess.run(
+            ["taskkill", "/PID", str(proc.pid), "/T", "/F"],
+            capture_output=True, timeout=10,
+        )
+        if killed.returncode and proc.poll() is None:
+            raise OSError("taskkill could not terminate the headless process tree")
+    else:
+        try:
+            os.killpg(proc.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+    if proc.poll() is None:
+        proc.kill()
+
+
+def _run_process(argv: list[str], timeout: float) -> subprocess.CompletedProcess:
+    _check_cancelled()
+    with subprocess.Popen(
+        argv, stdout=subprocess.PIPE, stderr=subprocess.PIPE, stdin=subprocess.DEVNULL,
+        text=True, encoding="utf-8", errors="replace", start_new_session=os.name != "nt",
+    ) as proc:
+        try:
+            deadline = time.monotonic() + timeout
+            while True:
+                _check_cancelled()
+                remaining = max(0, deadline - time.monotonic())
+                try:
+                    stdout, stderr = proc.communicate(timeout=min(remaining, 0.1))
+                    break
+                except subprocess.TimeoutExpired:
+                    if time.monotonic() >= deadline:
+                        raise
+        except subprocess.TimeoutExpired as exc:
+            cleanup_note = ""
+            try:
+                _terminate_process_tree(proc)
+            except (OSError, subprocess.TimeoutExpired) as cleanup_error:
+                logger.warning("Headless process tree cleanup failed: %s", cleanup_error)
+                cleanup_note = f"\nProcess tree cleanup failed: {cleanup_error}"
+                if proc.poll() is None:
+                    proc.kill()
+            try:
+                stdout, stderr = proc.communicate(timeout=5)
+                exc.stdout, exc.stderr = stdout, stderr + cleanup_note
+            except subprocess.TimeoutExpired:
+                # A child that deliberately detached can retain the pipe. Do
+                # not wait indefinitely or imply that arbitrary scripts were undone.
+                exc.stderr = _clean(exc.stderr) + cleanup_note + "\nA detached child may still be running."
+            raise exc
+        except BaseException:
+            try:
+                _terminate_process_tree(proc)
+            finally:
+                if proc.poll() is None:
+                    proc.kill()
+            raise
+    return subprocess.CompletedProcess(argv, proc.returncode, stdout, stderr)
 
 
 def run_headless(code: str, timeout: float, command: list[str] | None) -> dict[str, Any]:
     """Execute ``code`` with ``command -c "exec(open(script).read())"``.
 
-    Returns ``success``, ``returncode``, ``output`` (stdout+stderr, noise
-    filtered), and flags ``crashed`` (killed by a signal) / ``timed_out``.
+    Returns ``success``, ``returncode``, ``output`` (stdout+stderr), and flags
+    ``crashed`` (killed by a signal) / ``timed_out``.
     """
-    if not math.isfinite(timeout) or timeout <= 0:
-        return {"success": False, "error": "timeout must be a positive finite number"}
+    try:
+        valid_timeout = not isinstance(timeout, bool) and math.isfinite(timeout) and timeout > 0
+    except (TypeError, ValueError, OverflowError):
+        valid_timeout = False
+    if not valid_timeout:
+        return {"success": False, "mutation_outcome": "not_started", "error": "timeout must be a positive finite number"}
     command = command or detect_freecadcmd()
     if not command:
         return {
-            "success": False,
+            "success": False, "mutation_outcome": "not_started",
             "error": "freecadcmd not found: install FreeCAD, or pass --freecadcmd to freecad-mcp",
         }
     with tempfile.NamedTemporaryFile(
@@ -84,30 +209,36 @@ def run_headless(code: str, timeout: float, command: list[str] | None) -> dict[s
     ) as f:
         f.write(code)
         script = f.name
-    argv = command + ["-c", f"exec(open({script!r}, encoding='utf-8').read())"]
+    # freecadcmd block-buffers stdout into a pipe and does not flush it when the
+    # script raises, exits, aborts or is killed; PYTHONUNBUFFERED has no effect.
+    # Line buffering keeps everything printed before such an exit.
+    # The comprehension keeps the script's namespace free of helper names.
+    unbuffer = (
+        "[getattr(s, 'reconfigure', lambda **k: None)(line_buffering=True) "
+        "for s in (__import__('sys').stdout, __import__('sys').stderr)]; "
+    )
+    argv = command + ["-c", unbuffer + f"exec(open({script!r}, encoding='utf-8').read())"]
     try:
-        proc = subprocess.run(
-            argv, capture_output=True, text=True, encoding="utf-8",
-            errors="replace", timeout=timeout,
-        )
+        proc = _run_process(argv, timeout)
     except subprocess.TimeoutExpired as e:
         out = "\n".join(part for part in (_clean(e.stdout), _clean(e.stderr)) if part)
         return {
-            "success": False,
+            "success": False, "mutation_outcome": "partial_or_unknown",
             "timed_out": True,
             "error": f"headless FreeCAD did not finish within {timeout:g} s",
             "output": out,
         }
     except OSError as e:
-        return {"success": False, "error": f"could not start headless FreeCAD: {e}"}
+        return {"success": False, "mutation_outcome": "not_started", "error": f"could not start headless FreeCAD: {e}"}
     finally:
         try:
             os.unlink(script)
         except OSError:
             pass
-    output = _clean(proc.stdout + "\n" + proc.stderr)
+    output = "\n".join(part for part in (_clean(proc.stdout), _clean(proc.stderr)) if part)
     result: dict[str, Any] = {
         "success": proc.returncode == 0,
+        "mutation_outcome": "completed" if proc.returncode == 0 else "partial_or_unknown",
         "returncode": proc.returncode,
         "output": output,
     }

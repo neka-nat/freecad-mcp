@@ -1,6 +1,18 @@
-[![MseeP.ai Security Assessment Badge](https://mseep.net/pr/neka-nat-freecad-mcp-badge.png)](https://mseep.ai/app/neka-nat-freecad-mcp)
-
 # FreeCAD MCP
+
+<!-- mcp-name: io.github.neka-nat/freecad-mcp -->
+
+<p align="left">
+ <a href="https://www.star-history.com/neka-nat/freecad-mcp">
+  <picture>
+   <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/badge?repo=neka-nat/freecad-mcp&type=trending&theme=dark" />
+   <source media="(prefers-color-scheme: light)" srcset="https://api.star-history.com/badge?repo=neka-nat/freecad-mcp&type=trending" />
+   <img alt="GitHub Trending Repository of the Day" src="https://api.star-history.com/badge?repo=neka-nat/freecad-mcp&type=trending" />
+  </picture>
+ </a>
+</p>
+
+[![MseeP.ai Security Assessment Badge](https://mseep.net/pr/neka-nat-freecad-mcp-badge.png)](https://mseep.ai/app/neka-nat-freecad-mcp)
 
 Control FreeCAD from Claude Desktop and other MCP clients. Create and edit models,
 run Python scripts, inspect documents, and run FEM analyses.
@@ -58,7 +70,9 @@ default.
 | Guide | Contents |
 | --- | --- |
 | [Installation](docs/installation.md) | Addon directories, setup screenshots, running from source |
-| [Configuration](docs/configuration.md) | Auto-start, text feedback, remote connections |
+| [Configuration](docs/configuration.md) | Auto-start, text feedback, remote connections, HTTP transport |
+| [Restricted mode](docs/restricted-mode.md) | Opt-in typed CAD operations, document scope, and disabled Python tools |
+| [Docker](docs/docker.md) | Running the MCP server in a container, client setup, networking |
 | [Tools](docs/tools.md) | Available tools, screenshots, FEM analysis |
 | [Code execution](docs/execution.md) | GUI execution, background jobs, headless scripts, timeout troubleshooting |
 | [Demos and examples](docs/examples.md) | Design demos, FEM example, ADK and LangChain integrations |

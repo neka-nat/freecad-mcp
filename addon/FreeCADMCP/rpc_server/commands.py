@@ -10,6 +10,7 @@ and spatial comments.
 import FreeCAD
 import FreeCADGui
 from PySide import QtCore, QtWidgets
+from typing import Any
 
 from rpc_server.comments import (
     delete_comment as comments_delete_comment,
@@ -30,6 +31,15 @@ def _report_server_command(message: str, error: bool = False) -> None:
     except Exception:
         # Console feedback remains available if the main window is closing.
         pass
+
+
+def _persist_settings(settings: dict[str, Any]) -> bool:
+    try:
+        save_settings(settings)
+    except Exception as exc:
+        _report_server_command(f"Settings were not saved: {exc}", error=True)
+        return False
+    return True
 
 
 class StartRPCServerCommand:
@@ -77,16 +87,22 @@ class ToggleRemoteConnectionsCommand:
 
     def Activated(self, checked=0):
         from . import rpc_server
-
         settings = load_settings()
         settings["remote_enabled"] = bool(checked)
-        save_settings(settings)
+        if not _persist_settings(settings):
+            return
 
         if settings["remote_enabled"]:
             allowed_ips = settings.get("allowed_ips", "127.0.0.1")
             FreeCAD.Console.PrintMessage(
                 f"Remote connections enabled. Allowed IPs: {allowed_ips}\n"
             )
+            if not settings.get("auth_token", ""):
+                FreeCAD.Console.PrintWarning(
+                    "Remote connections have no auth token configured — anyone on "
+                    "an allowed IP can execute code in FreeCAD. Set one via "
+                    "'Set Auth Token' in the FreeCAD MCP menu.\n"
+                )
         else:
             FreeCAD.Console.PrintMessage("Remote connections disabled.\n")
 
@@ -108,7 +124,6 @@ class ConfigureAllowedIPsCommand:
 
     def Activated(self):
         from . import rpc_server
-
         settings = load_settings()
         current_ips = settings.get("allowed_ips", "127.0.0.1")
         text, ok = QtWidgets.QInputDialog.getText(
@@ -127,27 +142,64 @@ class ConfigureAllowedIPsCommand:
                     "Invalid IP Configuration",
                     "The following errors were found:\n\n"
                     + "\n".join(f"• {e}" for e in errors)
-                    + (
-                        "\n\nOnly valid entries will be saved."
-                        if valid
-                        else "\n\nNo valid entries found. Settings not changed."
-                    ),
+                    + ("\n\nOnly valid entries will be saved."
+                       if valid else "\n\nNo valid entries found. Settings not changed."),
                 )
             if not valid:
-                FreeCAD.Console.PrintWarning(
-                    "Allowed IPs not changed — no valid entries.\n"
-                )
+                FreeCAD.Console.PrintWarning("Allowed IPs not changed — no valid entries.\n")
                 return
             normalised = ", ".join(valid)
             settings["allowed_ips"] = normalised
-            save_settings(settings)
-            FreeCAD.Console.PrintMessage(f"Allowed IPs updated to: {normalised}\n")
+            if not _persist_settings(settings):
+                return
+            FreeCAD.Console.PrintMessage(
+                f"Allowed IPs updated to: {normalised}\n"
+            )
             if rpc_server.rpc_server_instance:
                 FreeCAD.Console.PrintMessage(
                     "Restart the RPC server for changes to take effect.\n"
                 )
         else:
             FreeCAD.Console.PrintMessage("Allowed IPs not changed.\n")
+
+    def IsActive(self):
+        return True
+
+
+class SetAuthTokenCommand:
+    def GetResources(self):
+        return {
+            "MenuText": "Set Auth Token",
+            "ToolTip": "Set the shared-secret token clients must present to connect. Blank disables authentication.",
+        }
+
+    def Activated(self):
+        from . import rpc_server
+        settings = load_settings()
+        current = settings.get("auth_token", "")
+        text, ok = QtWidgets.QInputDialog.getText(
+            None,
+            "Auth Token",
+            "Enter the auth token clients must present (leave blank to disable\n"
+            "authentication). The MCP server passes it via --auth-token or the\n"
+            "FREECAD_MCP_TOKEN environment variable.",
+            QtWidgets.QLineEdit.Normal,
+            current,
+        )
+        if not ok:
+            FreeCAD.Console.PrintMessage("Auth token not changed.\n")
+            return
+        settings["auth_token"] = text.strip()
+        if not _persist_settings(settings):
+            return
+        if settings["auth_token"]:
+            FreeCAD.Console.PrintMessage("Auth token set — clients must authenticate.\n")
+        else:
+            FreeCAD.Console.PrintMessage("Auth token cleared — authentication disabled.\n")
+        if rpc_server.rpc_server_instance:
+            FreeCAD.Console.PrintMessage(
+                "Restart the RPC server for changes to take effect.\n"
+            )
 
     def IsActive(self):
         return True
@@ -165,14 +217,17 @@ class ToggleAutoStartCommand:
     def Activated(self, checked=0):
         settings = load_settings()
         settings["auto_start_rpc"] = bool(checked)
-        save_settings(settings)
+        if not _persist_settings(settings):
+            return
 
         if settings["auto_start_rpc"]:
             FreeCAD.Console.PrintMessage(
                 "MCP RPC server will start automatically on next FreeCAD launch.\n"
             )
         else:
-            FreeCAD.Console.PrintMessage("MCP RPC server auto-start disabled.\n")
+            FreeCAD.Console.PrintMessage(
+                "MCP RPC server auto-start disabled.\n"
+            )
 
     def IsActive(self):
         return True
@@ -595,6 +650,7 @@ def register_commands() -> None:
     FreeCADGui.addCommand("Toggle_Auto_Start", ToggleAutoStartCommand())
     FreeCADGui.addCommand("Toggle_Remote_Connections", ToggleRemoteConnectionsCommand())
     FreeCADGui.addCommand("Configure_Allowed_IPs", ConfigureAllowedIPsCommand())
+    FreeCADGui.addCommand("Set_Auth_Token", SetAuthTokenCommand())
     FreeCADGui.addCommand("Add_Spatial_Comment", AddSpatialCommentCommand())
     FreeCADGui.addCommand("Edit_Spatial_Comment", EditSpatialCommentCommand())
     FreeCADGui.addCommand("Sync_Spatial_Comments", SyncSpatialCommentsCommand())

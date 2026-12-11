@@ -1,5 +1,8 @@
 # Configuration
 
+For optional document and tool restrictions, see [Restricted mode](restricted-mode.md).
+The default trusted mode retains Python execution.
+
 [Back to README](../README.md) · [Installation](installation.md) · [Tools](tools.md)
 
 ## Auto-start RPC server
@@ -36,19 +39,38 @@ and `view_name`. The global flag takes precedence over `include_screenshot`.
 See [screenshot options](tools.md#screenshot-options) for the applicable tools
 and the explicit `get_view` tool.
 
+### NVIDIA / Hyprland screenshot fallback
+
+Screenshots normally use FreeCAD's renderer, with a fallback to the active
+OpenGL viewport when the rendered image is flat. Other desktop windows are
+not captured by default.
+
+If those paths produce black or corrupted images under NVIDIA + Hyprland,
+start **FreeCAD itself** with `FREECAD_MCP_ALLOW_SCREEN_CAPTURE=1` to opt into
+the `hyprctl` / `grim` screen-capture fallback. This requires Qt 6/PySide6 and
+both commands on PATH. Bring FreeCAD's 3D view to the front and keep its viewport
+unobscured. The fallback requires a unique window matching FreeCAD's PID and
+application class, verifies the active window and capture bounds, rejects
+overlapping windows/top-layer surfaces, and checks again after capture. It does
+not raise or focus another window automatically; failed checks use the renderer.
+
+This opt-in captures composited desktop pixels. A transient overlay can race
+the checks, so leave it disabled when screen contents must remain private.
+
 ## Remote connections
 
 By default, the RPC server listens on `localhost` and does not accept remote
 connections. To control FreeCAD from another machine on your network, configure
 both the addon and the MCP client.
 
-The RPC server has no authentication and does not encrypt traffic. Any program
-that can reach the port from an allowed address can call every tool, including
-`execute_code`, which runs arbitrary Python inside FreeCAD with your user's
-permissions. Allow only machines you trust, keep the list as narrow as
-possible, and prefer an [SSH tunnel](#alternative-ssh-tunnel) on networks you do
-not control. Whatever the settings, the server refuses requests sent by web
-browsers, so a web page cannot call it.
+Unless you [set an auth token](#3-require-an-auth-token), the RPC server has no
+authentication, and it never encrypts traffic. Any program that can reach the
+port from an allowed address can call every tool, including `execute_code`,
+which runs arbitrary Python inside FreeCAD with your user's permissions. Set a
+token whenever remote connections are on, allow only machines you trust, keep
+the list as narrow as possible, and prefer an [SSH tunnel](#alternative-ssh-tunnel)
+on networks you do not control. Whatever the settings, the server refuses
+requests sent by web browsers, so a web page cannot call it.
 
 ### 1. Enable remote connections in FreeCAD
 
@@ -56,9 +78,9 @@ In the **FreeCAD MCP** toolbar:
 
 1. Check **Remote Connections**. On the next server restart, the RPC server binds
    to `0.0.0.0` (all interfaces). It only accepts connections from the IP addresses
-   or CIDR subnets configured in **Allowed IPs**, which defaults to `127.0.0.1`.
+   or IPv4 CIDR subnets configured in **Allowed IPs**, which defaults to `127.0.0.1`.
 2. Click **Configure Allowed IPs** and enter a comma-separated list of allowed
-   client IP addresses or CIDR subnets, for example:
+   client IP addresses or IPv4 CIDR subnets, for example:
 
    ```text
    192.168.1.100, 10.0.0.0/24
@@ -82,12 +104,39 @@ Pass `--host` with the IP address or hostname of the machine running FreeCAD:
 }
 ```
 
-The `--host` value is validated on startup and must be a valid IPv4/IPv6 address
-or hostname. Restart your MCP client after updating its configuration.
+The `--host` value is validated on startup and must be a valid IPv4 address
+or hostname resolving to IPv4. The addon listener does not support IPv6. Restart your MCP client after updating its configuration.
 
 `--host` selects the GUI RPC host. [Headless execution](execution.md#headless-execution)
 runs on the machine hosting the MCP server, so its file paths must be accessible
 there.
+
+### 3. Require an auth token
+
+In the **FreeCAD MCP** toolbar, click **Set Auth Token** and enter a long random
+value, such as the output of
+`python -c "import secrets; print(secrets.token_urlsafe(32))"`. Restart the RPC
+server. From then on, it answers only requests that carry the token. Clear the
+field to turn authentication off again.
+
+Give the MCP server the same token in the `FREECAD_MCP_TOKEN` environment
+variable:
+
+```json
+{
+  "mcpServers": {
+    "freecad": {
+      "command": "uvx",
+      "args": ["freecad-mcp", "--host", "192.168.1.100"],
+      "env": { "FREECAD_MCP_TOKEN": "<the token set in FreeCAD>" }
+    }
+  }
+}
+```
+
+`--auth-token <token>` works too, but other users of the machine can read
+command-line arguments in the process list. The token travels unencrypted, so
+on a network you do not control, use the SSH tunnel below instead.
 
 ### Alternative: SSH tunnel
 
@@ -102,3 +151,37 @@ ssh -N -L 9875:localhost:9875 user@freecad-host
 Keep the MCP server on its default `--host localhost`. With remote connections
 off, the RPC server only answers requests addressed to `localhost` or a
 loopback address such as `127.0.0.1`.
+
+## HTTP and SSE transports
+
+By default the MCP server speaks stdio and the MCP client launches it. To run it
+as a long-lived HTTP service instead (for example in a container):
+
+```bash
+freecad-mcp --transport streamable-http          # http://127.0.0.1:8000/mcp
+freecad-mcp --transport sse                      # http://127.0.0.1:8000/sse
+```
+
+`streamable-http` is preferred; `sse` is deprecated in the MCP specification.
+Use `--listen-host` and `--listen-port` to change the address. These options are
+separate from `--host`, which is the FreeCAD RPC server the MCP server connects to.
+
+The MCP server can call `execute_code`, so exposure is guarded:
+
+- It listens on `127.0.0.1` by default.
+- Listening on any non-loopback address (such as `0.0.0.0`) is refused unless a
+  bearer token is set with the `FREECAD_MCP_LISTEN_TOKEN` environment variable
+  (preferred) or `--listen-token`. Clients send `Authorization: Bearer <token>`.
+  This token is separate from `FREECAD_MCP_TOKEN`, which authenticates to the
+  FreeCAD RPC server.
+- A token can also be set on loopback to require it from local clients.
+- DNS-rebinding protection is always on: requests whose `Host` header is not a
+  loopback name are rejected with 421. Add names with `--allowed-host HOST[:PORT]`.
+
+### Running in a container
+
+See the [Docker guide](docker.md) for build and run commands. With `--network host` the defaults need no extra flags. With bridge networking the server has to bind `0.0.0.0`, so
+it requires `FREECAD_MCP_LISTEN_TOKEN` by default. `--allow-insecure-remote` (or
+`FREECAD_MCP_ALLOW_INSECURE_REMOTE=1`) skips that requirement. Only use it when the
+published port is restricted to the host's loopback (`-p 127.0.0.1:8000:8000`).
+`execute_code_headless` is unavailable in the image because it has no FreeCAD.

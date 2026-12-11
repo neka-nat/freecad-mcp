@@ -35,6 +35,7 @@ class FreeCADMCPAddonWorkbench(_WorkbenchBase):
             "Toggle_Auto_Start",
             "Toggle_Remote_Connections",
             "Configure_Allowed_IPs",
+            "Set_Auth_Token",
             "Add_Spatial_Comment",
             "Edit_Spatial_Comment",
             "Sync_Spatial_Comments",

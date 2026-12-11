@@ -32,6 +32,12 @@
 See [code execution](execution.md) for execution modes, shared script state,
 background job tracking, and timeout handling.
 
+The MCP server connects to the GUI addon on the first RPC-backed tool call.
+Tool discovery and headless execution remain available when GUI RPC is unavailable.
+Cancelling `execute_code_headless` terminates its subprocess and ordinary child
+processes and waits for cleanup. Cancellation does not undo files already written;
+children that deliberately detach from the process group may survive.
+
 ## Screenshot options
 
 The following tools return optional screenshots: `create_object`, `edit_object`,
@@ -48,10 +54,22 @@ suppresses these optional screenshots regardless of `include_screenshot`.
 
 Use `get_view` to request a screenshot explicitly; it is available even with
 `--only-text-feedback`. It takes `view_name` and optional `width`, `height`, and
-`focus_object` parameters. Supported views are `Isometric`, `Front`, `Top`,
+`focus_object` parameters. With both dimensions omitted, images retain the viewport aspect ratio with a
+maximum edge of 1024 pixels. With only one dimension supplied, the other uses
+the viewport dimension. Optional screenshots are omitted when the requested
+document is not the displayed document; they never show another document.
+Capture fails if event processing changes the displayed document or view.
+Compositor and framebuffer fallbacks produce the exact requested dimensions;
+they preserve the viewport's aspect ratio and add transparent padding when needed.
+
+Supported views are `Isometric`, `Front`, `Top`,
 `Right`, `Back`, `Left`, `Bottom`, `Dimetric`, and `Trimetric`.
 
 ## Spatial feedback comments
+
+Spatial-comment RPC and MCP tools are unavailable in [restricted CAD mode](restricted-mode.md).
+Their sidecar files and marker objects are outside the restricted native-primitive contract.
+They remain available in the default trusted mode.
 
 The **Add Spatial Comment** command in the FreeCAD MCP workbench attaches feedback
 to a picked point, object, face, edge, or vertex. Comments are stored in a sidecar
@@ -73,7 +91,46 @@ container. It auto-creates a `SolverCcxTools` if the analysis has none and retur
 max von Mises stress, max/min displacement, node count, and the solver's working
 directory. The default `timeout` is 600 seconds.
 
+The reply includes `solver_object`, the new `result_objects`, and
+`applied_loads` (forces in N with faces and direction, pressures in MPa, fixed
+faces). Loads are captured inside the same GUI operation as the solve, after
+recomputation. If a supported load cannot be read, the solve stops with an error.
+
+Set `ConstraintForce.Force` with an explicit unit, e.g. `"1000 N"`.
+`create_object` and `edit_object` reject unitless force values. Existing documents
+and `execute_code` retain FreeCAD's native units: `Force = 1000` means **1 N**, not
+1000 N. Always check the returned loads when interpreting stress and displacement.
+This summary covers force, pressure and fixed constraints, not every FEM load type.
+The force follows the loaded face's normal unless `Direction` links an edge or
+face, e.g. `{"object_name": "Beam", "edge": "Edge3"}`. `Reversed` flips it.
+
+The addon reuses the existing CalculiX solver and imports each solve's results
+once. Its working directory is isolated per call; only new mechanical results
+are returned. Existing results in the selected analysis are purged before solving.
+
 See [`examples/cantilever_fem.py`](../examples/cantilever_fem.py) for an end-to-end
 example, including geometry, material, mesh, constraints, and an analytical
 comparison. For long analyses, configure the client to allow the
 [queue and execution timeout budgets](execution.md#gui-dispatch-timeouts).
+
+## Property and error contracts
+
+Rotation angles in property input and output are in degrees (protocol 2).
+Dictionaries and null values retain their JSON types. Object links use internal
+object names; subelement links use `[object_name, [subelement, ...]]`.
+
+Missing documents and objects are errors, not empty query results. Failed edits
+roll back their transaction, including when undo was initially disabled. A failed
+rollback explicitly reports that changes may remain. Creation failures remove
+new objects; objects created successfully but invalid after recompute remain
+available for inspection as reported in the error.
+
+Mesh creation rejects unknown properties and requires a successful mesher run
+with nonempty elements. Mesh `Shape` links and legacy `Part`/`ElementSizeMax/Min`
+aliases are accepted by both creation and editing.
+
+`get_task_status(task_id)` retrieves a GUI operation after a timeout without
+waiting for the GUI. Omit the ID to list pending and recently completed tasks.
+In recorded results, integers outside XML-RPC's signed 32-bit range are returned
+as exact decimal strings so they cannot prevent status polling.
+See [execution lifecycle and outcomes](execution.md#listener-readiness-and-operation-outcomes).

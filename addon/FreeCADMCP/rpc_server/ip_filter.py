@@ -1,20 +1,51 @@
-"""IP-filtered XML-RPC server and helpers for parsing allowed IP/subnet lists.
+"""IP-filtered, optionally token-authenticated XML-RPC server and helpers.
 
 The server also refuses requests a web page could have sent. The IP allowlist
 cannot stop those: the browser runs on an allowed machine, so a malicious page
 could otherwise call execute_code (CSRF, or DNS rebinding to read the reply).
+
+Replies are made XML-safe: xmlrpc.client writes strings unescaped, so one
+control character in script output (an ANSI colour code, a NUL) would make the
+whole response unparseable for the client.
 """
 
+import base64
+import hmac
 import ipaddress
 import re
 from email.message import Message
 from socketserver import ThreadingMixIn
+from typing import Any
+from xmlrpc.client import Fault
 from xmlrpc.server import SimpleXMLRPCRequestHandler, SimpleXMLRPCServer
 
 import FreeCAD
 
 
 _XML_MEDIA_TYPES = frozenset({"text/xml", "application/xml"})
+
+# Characters XML 1.0 cannot represent, even as character references.
+_XML_INVALID_RE = re.compile("[^\t\n\r\x20-퟿-�\U00010000-\U0010ffff]")
+
+
+def _escape_xml_invalid(match: "re.Match[str]") -> str:
+    code = ord(match.group())
+    return f"\\x{code:02x}" if code < 0x100 else f"\\u{code:04x}"
+
+
+def xml_safe(value: Any) -> Any:
+    """Replace characters XML cannot carry with visible Python-style escapes.
+
+    Recurses into the containers xmlrpc marshals (dict keys included); other
+    values pass through unchanged.
+    """
+    if isinstance(value, str):
+        return _XML_INVALID_RE.sub(_escape_xml_invalid, value)
+    if isinstance(value, dict):
+        return {xml_safe(k): xml_safe(v) for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [xml_safe(v) for v in value]
+    return value
 
 
 def _host_name(host_header: str) -> str:
@@ -77,8 +108,47 @@ class BrowserGuardRequestHandler(SimpleXMLRPCRequestHandler):
         self.wfile.write(body)
 
 
+def authorization_ok(header_value: str, token: str) -> bool:
+    """Check an ``Authorization`` header against the configured token.
+
+    Accepts ``Bearer <token>`` and HTTP Basic (token in the password field,
+    username ignored) so stdlib clients can use ``http://:token@host:port``
+    URIs. Comparisons are constant-time.
+    """
+    if header_value.startswith("Bearer "):
+        supplied = header_value[len("Bearer "):].strip()
+        return hmac.compare_digest(supplied.encode("utf-8"), token.encode("utf-8"))
+    if header_value.startswith("Basic "):
+        try:
+            decoded = base64.b64decode(header_value[len("Basic "):], validate=True).decode("utf-8")
+        except Exception:
+            return False
+        _, _, password = decoded.partition(":")
+        return hmac.compare_digest(password.encode("utf-8"), token.encode("utf-8"))
+    return False
+
+
+class TokenAuthRequestHandler(BrowserGuardRequestHandler):
+    """Request handler that enforces the server's auth token when one is set."""
+
+    def parse_request(self):
+        if not super().parse_request():
+            return False
+        token = getattr(self.server, "auth_token", "")
+        if not token:
+            return True  # authentication disabled
+        if authorization_ok(self.headers.get("Authorization", ""), token):
+            return True
+        FreeCAD.Console.PrintWarning(
+            f"MCP RPC: Rejected unauthenticated request from {self.client_address[0]}\n"
+        )
+        self.send_error(401, "Unauthorized: valid auth token required")
+        return False
+
+
 class FilteredXMLRPCServer(ThreadingMixIn, SimpleXMLRPCServer):
-    """XML-RPC server that filters connections by allowed IP addresses/subnets.
+    """XML-RPC server that filters connections by allowed IP addresses/subnets
+    and, when a token is configured, requires an Authorization header.
 
     Threaded so get_rpc_status stays answerable while a wedged GUI task blocks
     another request. Document queries and synchronous modelling handlers
@@ -92,13 +162,23 @@ class FilteredXMLRPCServer(ThreadingMixIn, SimpleXMLRPCServer):
 
     daemon_threads = True
 
-    def __init__(self, addr, allowed_ips_str="127.0.0.1", **kwargs):
+    def __init__(self, addr, allowed_ips_str="127.0.0.1", auth_token="", **kwargs):
         self._allowed_networks = _parse_allowed_ips(allowed_ips_str)
+        self.auth_token = auth_token or ""
         # Remote clients address the server by its LAN name or IP, so only a
         # loopback-bound server can require a localhost Host header.
         self.loopback_only = _is_loopback_name(str(addr[0]).lower())
-        kwargs.setdefault("requestHandler", BrowserGuardRequestHandler)
+        kwargs.setdefault("requestHandler", TokenAuthRequestHandler)
         super().__init__(addr, **kwargs)
+
+    def _dispatch(self, method: str, params: tuple[Any, ...]) -> Any:
+        try:
+            return xml_safe(super()._dispatch(method, params))
+        except Fault as fault:
+            raise Fault(fault.faultCode, xml_safe(fault.faultString)) from None
+        except BaseException as exc:
+            # Same fault text SimpleXMLRPCDispatcher would build, made safe.
+            raise Fault(1, xml_safe(f"{type(exc)}:{exc}")) from None
 
     def verify_request(self, request, client_address):
         client_ip = client_address[0]
@@ -128,7 +208,7 @@ def validate_allowed_ips(allowed_ips_str):
     Checks performed:
     1. The overall string is well-formed comma-separated (no leading/trailing
        commas, no empty entries between commas, not blank).
-    2. Each individual entry is a valid IPv4/IPv6 address or CIDR subnet
+    2. Each individual entry is a valid IPv4 address or CIDR subnet
        (validated via the stdlib ``ipaddress`` module).
     """
     errors = []
@@ -146,7 +226,10 @@ def validate_allowed_ips(allowed_ips_str):
     for entry in allowed_ips_str.split(","):
         entry = entry.strip()
         try:
-            ipaddress.ip_network(entry, strict=False)
+            network = ipaddress.ip_network(entry, strict=False)
+            if network.version != 4:
+                errors.append(f"IPv6 is not supported by the addon listener: '{entry}'")
+                continue
             valid.append(entry)
         except ValueError:
             errors.append(f"Invalid IP/subnet: '{entry}'")
