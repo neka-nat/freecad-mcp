@@ -43,6 +43,12 @@ def matching_status(**overrides) -> dict:
     }
 
 
+def test_protocol_six_addon_gets_spatial_comment_update_notice() -> None:
+    assert PROTOCOL_VERSION >= 7
+    warning = addon_version_warning(matching_status(protocol_version=6))
+    assert warning and "Update the addon" in warning
+
+
 class OldestAddon:
     """Predates get_rpc_status entirely."""
 

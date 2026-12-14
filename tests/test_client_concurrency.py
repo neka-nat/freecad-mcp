@@ -28,6 +28,11 @@ CALLS = [
     ("get_object", ("Doc", "Plate")),
     ("get_parts_list", ()),
     ("list_documents", ()),
+    ("create_spatial_comment", ("Doc", {"text": "Check hole"})),
+    ("list_spatial_comments", ("Doc", {"include_resolved": True})),
+    ("update_spatial_comment", ("Doc", "comment-1", {"status": "resolution_proposed"})),
+    ("delete_spatial_comment", ("Doc", "comment-1")),
+    ("get_current_selection_anchor", ("Doc",)),
 ]
 
 

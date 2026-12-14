@@ -92,6 +92,12 @@ def test_indirect_recompute_is_rejected(obj) -> None:
     ("run_fem_analysis", ["Doc", "Analysis"]),
     ("reload_document", ["Doc"]), ("insert_part_from_library", ["../../private"]),
     ("get_parts_list", []), ("get_async_status", []),
+    ("create_spatial_comment", ["Doc", {"text": "Denied"}]),
+    ("list_spatial_comments", ["Doc"]),
+    ("update_spatial_comment", ["Doc", "comment-1", {"text": "Denied"}]),
+    ("delete_spatial_comment", ["Doc", "comment-1"]),
+    ("confirm_spatial_comment_resolution", ["Doc", "comment-1"]),
+    ("get_current_selection_anchor", ["Doc"]),
 ])
 def test_raw_rpc_cannot_bypass_restrictions(rpc_module, method, args) -> None:
     rpc = rpc_module.FreeCADRPC({"restricted_mode": True})
