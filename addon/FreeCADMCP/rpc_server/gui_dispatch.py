@@ -102,9 +102,9 @@ def _mouse_guard_should_defer(mouse_down: bool, now: float) -> bool:
 
 
 def _warn_stale_mouse_once() -> None:
-    """Announce the override once per stuck-button episode."""
+    """Announce the override once per stuck-button episode, only while MCP tasks are actually waiting."""
     global _stale_mouse_warned
-    if _stale_mouse_warned:
+    if _stale_mouse_warned or _rpc_request_queue.empty():
         return
     _stale_mouse_warned = True
     FreeCAD.Console.PrintWarning(
