@@ -5,67 +5,54 @@ Prereqs:
 - RPC server is started from the FreeCAD MCP toolbar or auto-start is enabled.
 """
 
-import sys
+import os
 import xmlrpc.client
-from typing import cast
 
-HOST = "localhost"
-PORT = 9875
-DOC = "MCPSpatialComments"
+token = os.environ.get("FREECAD_MCP_TOKEN")
+headers = [("Authorization", f"Bearer {token}")] if token else []
+server = xmlrpc.client.ServerProxy("http://localhost:9875", allow_none=True, headers=headers)
 
-server = xmlrpc.client.ServerProxy(f"http://{HOST}:{PORT}", allow_none=True)
-if not server.ping():
-    print("RPC server is not responding.")
-    sys.exit(2)
-
-documents = cast(list[str], server.list_documents())
-if DOC in documents:
-    server.execute_code(f"import FreeCAD; FreeCAD.closeDocument('{DOC}')")
-
-print(server.create_document(DOC))
-print(
-    server.create_object(
-        DOC,
-        {
-            "Name": "Body",
-            "Type": "Part::Box",
-            "Properties": {"Length": 20, "Width": 10, "Height": 10},
-        },
-    )
+# Always use a fresh document. FreeCAD may adjust names to avoid collisions.
+document = server.create_document("MCPSpatialComments")
+if not document.get("success"):
+    raise RuntimeError(document)
+doc = document["document_name"]
+box = server.create_object(
+    doc,
+    {
+        "Name": "Body",
+        "Type": "Part::Box",
+        "Properties": {"Length": 20, "Width": 10, "Height": 10},
+    },
 )
+if not box.get("success"):
+    raise RuntimeError(box)
 
 comment = server.create_spatial_comment(
-    DOC,
+    doc,
     {
         "text": "Make the top face more oval.",
         "kind": "edit_request",
         "author": "user",
         "anchor": {
             "type": "subelement",
-            "object_name": "Body",
+            "object_name": box["object_name"],
             "subelement": "Face6",
             "position": {"x": 10, "y": 5, "z": 10},
         },
     },
 )
-print(comment)
-comment_id = comment["comment"]["id"]
-print(server.list_spatial_comments(DOC, {}))
-print(
-    server.update_spatial_comment(
-        DOC,
-        comment_id,
-        {
-            "status": "resolution_proposed",
-            "resolution_note": "Smoke test exercised comment proposal flow.",
-        },
-    )
+if not comment.get("success"):
+    raise RuntimeError(comment)
+print(server.list_spatial_comments(doc, {}))
+proposal = server.update_spatial_comment(
+    doc,
+    comment["comment"]["id"],
+    {
+        "status": "resolution_proposed",
+        "resolution_note": "Example proposal for review in the FreeCAD workbench.",
+    },
 )
-print(
-    server.confirm_spatial_comment_resolution(
-        DOC,
-        comment_id,
-        "Smoke test emulates user-confirmed resolution through direct XML-RPC.",
-    )
-)
-print(server.list_spatial_comments(DOC, {"include_resolved": True}))
+if not proposal.get("success"):
+    raise RuntimeError(proposal)
+print("Use Confirm Comment Resolution in FreeCAD after reviewing the proposal.")

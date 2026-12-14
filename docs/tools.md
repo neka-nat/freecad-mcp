@@ -67,22 +67,44 @@ Supported views are `Isometric`, `Front`, `Top`,
 
 ## Spatial feedback comments
 
-Spatial-comment RPC and MCP tools are unavailable in [restricted CAD mode](restricted-mode.md).
-Their sidecar files and marker objects are outside the restricted native-primitive contract.
-They remain available in the default trusted mode.
+Use matching versions of the server and addon with RPC protocol 7. The five
+comment tools are available in trusted mode. [Restricted mode](restricted-mode.md)
+disables them on both sides.
 
-The **Add Spatial Comment** command in the FreeCAD MCP workbench attaches feedback
-to a picked point, object, face, edge, or vertex. Comments are stored in a sidecar
-JSON file next to the `.FCStd` file, or under `freecad_mcp_comments/` in FreeCAD
-user data when the document is unsaved.
+1. Select an object, face, edge, or vertex in FreeCAD. In **MCP Addon**, choose
+   **Add Spatial Comment**. Use **Edit Spatial Comment** to change the text.
+2. Ask the client to review the relevant comments. A numbered annotation marks
+   the recorded location. Check the geometry again after the model changes.
+3. The client can call `propose_spatial_comment_resolution` with a note. The
+   annotation changes from orange to green. Review the change and choose
+   **Confirm Comment Resolution** to hide the marker. Use `include_resolved=true`
+   to read the history. Trusted XML-RPC clients can also call
+   `confirm_spatial_comment_resolution` directly.
 
-FreeCAD UI commands: **Add Spatial Comment**, **Edit Spatial Comment**,
-**Sync Spatial Comments**, and **Confirm Comment Resolution**.
+![Numbered review annotations on a mounting plate in FreeCAD](../assets/spatial-comments.png)
 
-Only a user can close a comment. An MCP client marks work ready for review with
-`propose_spatial_comment_resolution`; confirming the resolution requires the
-FreeCAD UI command, or a direct XML-RPC call to
-`confirm_spatial_comment_resolution`.
+`create_spatial_comment` uses the current selection by default. To place a
+marker directly, pass an anchor such as
+`{"type":"point","position":{"x":10,"y":5,"z":3}}`. To attach to a face, use
+`{"type":"subelement","object_name":"Box","subelement":"Face1"}`. See the
+[XML-RPC example](../examples/spatial_comments.py).
+
+### Saving and recovering comments
+
+Comments are written immediately to `<model>.FCStd.comments.json`. Keep this file
+with the model when copying or sharing it. Before the first save, the addon uses
+a unique document ID under `freecad_mcp_comments/` in FreeCAD's user data.
+The first save transfers those comments. **Save As** copies them and preserves
+the original. **Save a Copy** copies only the model. If a destination comment
+file already exists, the addon keeps both files. Check the Report view, move
+the conflicting file aside, and save again. Repair unreadable JSON or restore
+a missing file before syncing.
+
+**Sync Spatial Comments** restores markers from the comment file. The markers
+are annotations with no solid geometry. Removing an annotation from the model
+tree or using FreeCAD Undo leaves the comment file intact. To delete a comment
+permanently, right-click its marker in the MCP workbench tree and choose
+**Spatial Comment → Delete Spatial Comment**, or use `delete_spatial_comment`.
 
 ## FEM analysis
 

@@ -9,7 +9,8 @@ operations. It is enforced by the FreeCAD addon as well as the MCP server.
 ## Enable on both sides
 
 Update both the MCP server and `addon/FreeCADMCP` to a version supporting RPC
-protocol 6. Stop the RPC listener before changing its configuration.
+protocol 6 or later. Stop the RPC listener before changing its configuration.
+Spatial comments require protocol 7 and are available only in trusted mode.
 
 In FreeCAD's user application data directory (shown by
 `FreeCAD.getUserAppDataDir()` in its Python console), edit
