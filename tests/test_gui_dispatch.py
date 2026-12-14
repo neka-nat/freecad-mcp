@@ -422,3 +422,28 @@ def test_error_text_with_a_lone_surrogate_still_returns_the_error() -> None:
         gui_dispatch._waker.join()
         assert res == "ValueError: bad \udcff"
         assert logged and "bad \\udcff" in logged[0]
+
+
+def test_stale_mouse_warning_stays_silent_when_no_task_is_queued() -> None:
+    with load_gui_dispatch() as gui_dispatch:
+        warnings: list[str] = []
+        sys.modules["FreeCAD"].Console.PrintWarning = warnings.append
+
+        gui_dispatch._warn_stale_mouse_once()
+
+        assert warnings == []
+        assert gui_dispatch._stale_mouse_warned is False
+
+
+def test_stale_mouse_warning_fires_once_while_a_task_is_queued() -> None:
+    with load_gui_dispatch() as gui_dispatch:
+        warnings: list[str] = []
+        sys.modules["FreeCAD"].Console.PrintWarning = warnings.append
+        gui_dispatch._rpc_request_queue.put(lambda: None)
+
+        gui_dispatch._warn_stale_mouse_once()
+        gui_dispatch._warn_stale_mouse_once()
+
+        assert len(warnings) == 1
+        assert "stale Qt input state" in warnings[0]
+        
