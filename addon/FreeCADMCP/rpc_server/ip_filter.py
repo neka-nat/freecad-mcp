@@ -48,12 +48,37 @@ def xml_safe(value: Any) -> Any:
     return value
 
 
+def _valid_port(port: str) -> bool:
+    # Bound the conversion even on Python builds with no integer digit limit.
+    digits = port.lstrip("0")
+    return 1 <= len(digits) <= 5 and digits.isascii() and digits.isdigit() and int(digits) <= 65535
+
+
 def _host_name(host_header: str) -> str:
-    """Return the host of a Host header value, without port or brackets."""
+    """Return the validated host of a Host header value, or '' if malformed."""
     host = host_header.strip().lower()
+    if not host:
+        return ""
     if host.startswith("["):  # IPv6 literal, e.g. [::1]:9875
-        return host[1:].split("]", 1)[0]
-    return host.rsplit(":", 1)[0].rstrip(".")
+        addr, sep, rest = host[1:].partition("]")
+        if not sep or "%" in addr:
+            return ""
+        if rest and (not rest.startswith(":") or not _valid_port(rest[1:])):
+            return ""
+        try:
+            ipaddress.IPv6Address(addr)
+        except ValueError:
+            return ""
+        return addr
+    if ":" in host:
+        name, _, port = host.partition(":")
+        if not _valid_port(port):
+            return ""
+    else:
+        name = host
+    if name == "localhost.":
+        return "localhost"
+    return name
 
 
 def _is_loopback_name(name: str) -> bool:
@@ -66,7 +91,7 @@ def _is_loopback_name(name: str) -> bool:
 
 
 def browser_request_rejection(
-    headers: Message, loopback_only: bool
+    headers: Message, loopback_only: bool, *, require_host: bool = False
 ) -> tuple[int, str] | None:
     """Return ``(status, reason)`` for a request to refuse, or None to accept it.
 
@@ -76,13 +101,22 @@ def browser_request_rejection(
     The Host check stops DNS rebinding where it is decidable: a server bound to
     loopback is only ever addressed as localhost.
     """
-    if headers.get("Origin") is not None:
+    hosts = headers.get_all("Host") or []
+    # Keep support for HTTP/1.0 clients that omit Host. HTTP/1.1 requires
+    # exactly one Host field, regardless of the listener's bind address.
+    if require_host and (len(hosts) != 1 or not hosts[0].strip()):
+        return 400, "HTTP/1.1 requires exactly one non-empty Host header"
+    if len(hosts) > 1:
+        return 403, "multiple Host headers are not accepted"
+    if headers.get_all("Origin"):
         return 403, "requests from web pages are not accepted"
-    media_type = (headers.get("Content-Type") or "").split(";", 1)[0].strip().lower()
+    content_types = headers.get_all("Content-Type") or []
+    if len(content_types) != 1:
+        return 415, "XML-RPC requests must use Content-Type text/xml"
+    media_type = content_types[0].split(";", 1)[0].strip().lower()
     if media_type not in _XML_MEDIA_TYPES:
         return 415, "XML-RPC requests must use Content-Type text/xml"
-    host = headers.get("Host")
-    if loopback_only and host is not None and not _is_loopback_name(_host_name(host)):
+    if loopback_only and hosts and not _is_loopback_name(_host_name(hosts[0])):
         return 403, "the local RPC server only accepts requests addressed to localhost"
     return None
 
@@ -91,7 +125,9 @@ class BrowserGuardRequestHandler(SimpleXMLRPCRequestHandler):
     """Refuse requests a web page could have sent before they are dispatched."""
 
     def do_POST(self) -> None:
-        rejection = browser_request_rejection(self.headers, self.server.loopback_only)
+        rejection = browser_request_rejection(
+            self.headers, self.server.loopback_only, require_host=self.request_version == "HTTP/1.1"
+        )
         if rejection is None:
             super().do_POST()
             return
