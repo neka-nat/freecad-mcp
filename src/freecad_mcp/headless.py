@@ -113,6 +113,25 @@ def _script_dir() -> Path:
     return d
 
 
+def _snap_script_dir(command: list[str]) -> Path | None:
+    """Return a script directory a strictly confined snap can read, if any.
+
+    The snap ``home`` interface hides dot-directories such as ``~/.cache``, so
+    a snap command (``/snap/bin/<name>[.<app>]``) gets ``~/snap/<name>/common``.
+    """
+    executable = command[0]
+    if not os.path.dirname(executable):
+        # Look up bare --freecadcmd values just as the child process will.
+        # Resolving the symlink would lose both /snap/bin and the snap name.
+        executable = shutil.which(executable) or executable
+    exe = Path(executable)
+    if exe.parent != Path("/snap/bin"):
+        return None
+    d = Path.home() / "snap" / exe.name.split(".", 1)[0] / "common" / "freecad-mcp" / "headless"
+    d.mkdir(parents=True, exist_ok=True)
+    return d
+
+
 def _clean(output: str | bytes | None) -> str:
     # TimeoutExpired retains captured bytes even when run(text=True) is used.
     # A timeout can also cut a multibyte character in half.
@@ -204,11 +223,6 @@ def run_headless(code: str, timeout: float, command: list[str] | None) -> dict[s
             "success": False, "mutation_outcome": "not_started",
             "error": "freecadcmd not found: install FreeCAD, or pass --freecadcmd to freecad-mcp",
         }
-    with tempfile.NamedTemporaryFile(
-        "w", suffix=".py", dir=_script_dir(), delete=False, encoding="utf-8"
-    ) as f:
-        f.write(code)
-        script = f.name
     # freecadcmd block-buffers stdout into a pipe and does not flush it when the
     # script raises, exits, aborts or is killed; PYTHONUNBUFFERED has no effect.
     # Line buffering keeps everything printed before such an exit.
@@ -217,8 +231,19 @@ def run_headless(code: str, timeout: float, command: list[str] | None) -> dict[s
         "[getattr(s, 'reconfigure', lambda **k: None)(line_buffering=True) "
         "for s in (__import__('sys').stdout, __import__('sys').stderr)]; "
     )
-    argv = command + ["-c", unbuffer + f"exec(open({script!r}, encoding='utf-8').read())"]
+    script = None
     try:
+        try:
+            with tempfile.NamedTemporaryFile(
+                "w", suffix=".py", dir=_snap_script_dir(command) or _script_dir(),
+                delete=False, encoding="utf-8",
+            ) as f:
+                script = f.name
+                f.write(code)
+        except (OSError, UnicodeError) as exc:
+            return {"success": False, "mutation_outcome": "not_started",
+                    "error": f"could not prepare headless FreeCAD script: {exc}"}
+        argv = command + ["-c", unbuffer + f"exec(open({script!r}, encoding='utf-8').read())"]
         proc = _run_process(argv, timeout)
     except subprocess.TimeoutExpired as e:
         out = "\n".join(part for part in (_clean(e.stdout), _clean(e.stderr)) if part)
@@ -231,10 +256,11 @@ def run_headless(code: str, timeout: float, command: list[str] | None) -> dict[s
     except OSError as e:
         return {"success": False, "mutation_outcome": "not_started", "error": f"could not start headless FreeCAD: {e}"}
     finally:
-        try:
-            os.unlink(script)
-        except OSError:
-            pass
+        if script is not None:
+            try:
+                os.unlink(script)
+            except OSError:
+                pass
     output = "\n".join(part for part in (_clean(proc.stdout), _clean(proc.stderr)) if part)
     result: dict[str, Any] = {
         "success": proc.returncode == 0,

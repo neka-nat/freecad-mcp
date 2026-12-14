@@ -110,7 +110,11 @@ partial stdout/stderr, and temporary scripts are removed on success, failure,
 and timeout.
 
 The executable is auto-detected (`freecadcmd` or Snap's `freecad.cmd` on PATH,
-then the `org.freecad.FreeCAD` Flatpak). Override it with:
+then the `org.freecad.FreeCAD` Flatpak). For Snap, automatic detection,
+`--freecadcmd freecad.cmd` and `--freecadcmd /snap/bin/freecad.cmd` all use
+`~/snap/freecad/common/freecad-mcp/headless` for temporary scripts when the
+launcher is in `/snap/bin`. This lets the confined FreeCAD process read them.
+To use Flatpak explicitly:
 
 ```bash
 freecad-mcp --freecadcmd "flatpak run --command=freecadcmd org.freecad.FreeCAD"
