@@ -335,7 +335,6 @@ def list_documents_operation(freecad: FreeCADConnection) -> ToolResponse:
         return error_response(f"Failed to list documents: {exc}")
 
 
-
 def create_spatial_comment_operation(
     freecad: FreeCADConnection,
     only_text_feedback: bool,
@@ -362,19 +361,20 @@ def create_spatial_comment_operation(
             if (capture_thumbnail or not skip_screenshot)
             else None
         )
-        if (
-            capture_thumbnail
-            and screenshot
-            and res.get("success")
-            and res.get("comment", {}).get("id")
-        ):
-            thumb_res = freecad.update_spatial_comment(
-                doc_name,
-                res["comment"]["id"],
-                {"thumbnail_png_base64": screenshot},
-            )
-            if thumb_res.get("success"):
-                res = thumb_res
+        if capture_thumbnail and res.get("comment", {}).get("id"):
+            # Creation has already committed. A failed optional update must not
+            # invite a retry that creates a second comment.
+            res = dict(res, thumbnail_saved=False)
+            if screenshot:
+                try:
+                    update = freecad.update_spatial_comment(
+                        doc_name, res["comment"]["id"], {"thumbnail_png_base64": screenshot}
+                    )
+                    res["thumbnail_saved"] = bool(update.get("success"))
+                    if not res["thumbnail_saved"]:
+                        res["thumbnail_error"] = update
+                except Exception as exc:
+                    res["thumbnail_error"] = str(exc)
         response = json_response(res)
         return add_screenshot_if_available(response, screenshot, skip_screenshot)
     except Exception as e:

@@ -88,3 +88,32 @@ def test_optional_screenshot_failure_preserves_created_comment(monkeypatch) -> N
     assert not isinstance(result, CallToolResult)
     assert json.loads(result[0].text) == payload
     connection.create_spatial_comment.assert_called_once()
+
+
+@pytest.mark.parametrize("outcome", ["exception", "failure", "success"])
+def test_optional_thumbnail_does_not_turn_creation_into_an_error(
+    monkeypatch: pytest.MonkeyPatch, outcome: str,
+) -> None:
+    connection = Mock(spec=FreeCADConnection)
+    connection.check_addon_version.return_value = None
+    connection.create_spatial_comment.return_value = {
+        "success": True, "comment": {"id": "one"}, "sidecar_path": "Doc.FCStd.comments.json",
+    }
+    connection.get_active_screenshot.return_value = "cG5n"
+    if outcome == "exception":
+        connection.update_spatial_comment.side_effect = ConnectionError("lost connection")
+    else:
+        connection.update_spatial_comment.return_value = {"success": outcome == "success"}
+    monkeypatch.setattr(server, "state", ServerState(freecad_connection=connection))
+    result = server.create_spatial_comment(
+        None, "Doc", "Check depth", capture_thumbnail=True, include_screenshot=False,
+    )
+    assert not isinstance(result, CallToolResult) and len(result) == 1
+    payload = json.loads(result[0].text)
+    assert payload["success"] and payload["comment"]["id"] == "one"
+    assert payload["sidecar_path"] == "Doc.FCStd.comments.json"
+    assert payload["thumbnail_saved"] is (outcome == "success")
+    connection.create_spatial_comment.assert_called_once()
+    connection.update_spatial_comment.assert_called_once_with(
+        "Doc", "one", {"thumbnail_png_base64": "cG5n"},
+    )
