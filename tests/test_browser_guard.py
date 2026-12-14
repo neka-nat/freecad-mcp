@@ -96,6 +96,8 @@ def test_loopback_binding_is_detected() -> None:
         headers(Content_Type="Application/XML", Host="127.0.0.1:9875"),
         headers(Content_Type="text/xml", Host="[::1]:9875"),
         headers(Content_Type="text/xml", Host="localhost."),
+        headers(Content_Type="text/xml", Host="LOCALHOST.:00001"),
+        headers(Content_Type="text/xml", Host="[::1]:65535"),
     ],
 )
 def test_local_mode_accepts_xmlrpc_requests_addressed_to_localhost(value: Message) -> None:
@@ -127,6 +129,8 @@ def test_remote_mode_accepts_any_host_but_still_refuses_browsers() -> None:
         "127.0.0.1.",
         "localhost:0",
         "localhost:99999",
+        "localhost:９８７５",
+        "[::1%local]:9875",
         "",
     ],
 )
@@ -151,3 +155,27 @@ def test_duplicate_host_and_content_type_headers_are_rejected() -> None:
     dup_ctype["Content-Type"] = "text/plain"
     assert reject(dup_ctype, loopback_only=True)[0] == 415
     assert reject(dup_ctype, loopback_only=False)[0] == 415
+
+
+def test_oversize_port_is_rejected_without_integer_conversion_error() -> None:
+    reject = ip_filter().browser_request_rejection
+    value = headers(Content_Type="text/xml", Host="localhost:" + "9" * 5000)
+    assert reject(value, loopback_only=True)[0] == 403
+
+
+@pytest.mark.parametrize("hosts", [(), ("",), ("localhost", "localhost")])
+def test_http11_requires_one_nonempty_host_before_dispatch(hosts: tuple[str, ...]) -> None:
+    interface = Recorder()
+    with running_server(interface) as (host, port):
+        connection = http.client.HTTPConnection(host, port, timeout=5)
+        try:
+            connection.putrequest("POST", "/RPC2", skip_host=True)
+            for value in hosts:
+                connection.putheader("Host", value)
+            connection.putheader("Content-Type", "text/xml")
+            connection.putheader("Content-Length", "0")
+            connection.endheaders()
+            assert connection.getresponse().status == 400
+        finally:
+            connection.close()
+    assert interface.calls == []

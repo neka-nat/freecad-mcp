@@ -150,7 +150,10 @@ ssh -N -L 9875:localhost:9875 user@freecad-host
 
 Keep the MCP server on its default `--host localhost`. With remote connections
 off, the RPC server only answers requests addressed to `localhost` or a
-loopback address such as `127.0.0.1`.
+loopback address such as `127.0.0.1`. For custom XML-RPC clients, send one
+`Content-Type` field (`text/xml` or `application/xml`) and a single `Host` field
+with an optional numeric port from 1 to 65535. HTTP/1.0 clients may omit
+`Host`. Requests with an `Origin` field are refused.
 
 ## HTTP and SSE transports
 
