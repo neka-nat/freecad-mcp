@@ -20,7 +20,6 @@ from rpc_server.comments import (
     create_comment as comments_create_comment,
     delete_comment as comments_delete_comment,
     list_comments as comments_list_comments,
-    render_comment_markers,
     sidecar_path_for_doc,
     update_comment as comments_update_comment,
 )
@@ -756,8 +755,7 @@ class FreeCADRPC:
         if error:
             return error
         try:
-            comment = comments_create_comment(doc, comment_data)
-            render_comment_markers(doc)
+            comment = comments_create_comment(doc, comment_data, render=True)
             FreeCAD.Console.PrintMessage(
                 f"MCP spatial comment created: {comment['id']}\n"
             )
@@ -775,12 +773,15 @@ class FreeCADRPC:
         doc, error = self._get_document_or_error(doc_name)
         if error:
             return error
-        return {
-            "success": True,
-            "document": doc_name,
-            "sidecar_path": sidecar_path_for_doc(doc),
-            "comments": comments_list_comments(doc, filters),
-        }
+        try:
+            return {
+                "success": True,
+                "document": doc_name,
+                "sidecar_path": sidecar_path_for_doc(doc),
+                "comments": comments_list_comments(doc, filters),
+            }
+        except Exception as exc:
+            return {"success": False, "error": str(exc)}
 
     def _update_spatial_comment_gui(
         self, doc_name: str, comment_id: str, patch: dict[str, Any]
@@ -789,12 +790,11 @@ class FreeCADRPC:
         if error:
             return error
         try:
-            comment = comments_update_comment(doc, comment_id, patch)
+            comment = comments_update_comment(doc, comment_id, patch, render=True)
         except Exception as e:
             return {"success": False, "error": str(e)}
         if not comment:
             return {"success": False, "error": f"Comment '{comment_id}' not found."}
-        render_comment_markers(doc)
         return {"success": True, "comment": comment}
 
     def _confirm_spatial_comment_resolution_gui(
@@ -806,10 +806,12 @@ class FreeCADRPC:
         doc, error = self._get_document_or_error(doc_name)
         if error:
             return error
-        comment = comments_confirm_comment_resolution(doc, comment_id, note)
+        try:
+            comment = comments_confirm_comment_resolution(doc, comment_id, note, render=True)
+        except Exception as exc:
+            return {"success": False, "error": str(exc)}
         if not comment:
             return {"success": False, "error": f"Comment '{comment_id}' not found."}
-        render_comment_markers(doc)
         return {"success": True, "comment": comment}
 
     def _delete_spatial_comment_gui(
@@ -818,9 +820,13 @@ class FreeCADRPC:
         doc, error = self._get_document_or_error(doc_name)
         if error:
             return error
-        deleted = comments_delete_comment(doc, comment_id)
-        render_comment_markers(doc)
-        return {"success": deleted, "comment_id": comment_id}
+        try:
+            deleted = comments_delete_comment(doc, comment_id, render=True)
+        except Exception as exc:
+            return {"success": False, "error": str(exc)}
+        if not deleted:
+            return {"success": False, "error": f"Comment '{comment_id}' not found."}
+        return {"success": True, "comment_id": comment_id}
 
     def _get_current_selection_anchor_gui(self, doc_name: str) -> dict[str, Any]:
         doc, error = self._get_document_or_error(doc_name)

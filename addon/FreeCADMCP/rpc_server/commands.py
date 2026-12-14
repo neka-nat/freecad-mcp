@@ -12,9 +12,9 @@ import FreeCADGui
 from PySide import QtCore, QtWidgets
 from typing import Any
 
+from rpc_server.comment_store import CommentSaveObserver
 from rpc_server.comments import (
-    delete_comment as comments_delete_comment,
-    is_marker_delete_sync_suppressed,
+    marker_comment_id,
     list_comments as comments_list_comments,
     render_comment_markers,
 )
@@ -237,27 +237,32 @@ _pending_spatial_comment_observer = None
 
 
 class _SpatialCommentSelectionObserver:
-    def __init__(self, command):
+    def __init__(self, command: "AddSpatialCommentCommand") -> None:
         self.command = command
+        self.document = FreeCAD.ActiveDocument
 
-    def addSelection(self, *args):
+    def addSelection(self, *args: Any) -> None:
         FreeCADGui.Selection.removeObserver(self)
         global _pending_spatial_comment_observer
         _pending_spatial_comment_observer = None
-        QtCore.QTimer.singleShot(0, self.command._show_comment_dialog)
+        QtCore.QTimer.singleShot(0, self._show_for_original_document)
+
+    def _show_for_original_document(self) -> None:
+        if FreeCAD.ActiveDocument is self.document:
+            self.command._show_comment_dialog()
 
 
 class AddSpatialCommentCommand:
-    def GetResources(self):
+    def GetResources(self) -> dict[str, str]:
         return {
             "MenuText": "Add Spatial Comment",
             "ToolTip": "Select geometry in the 3D view, then add MCP feedback for the LLM.",
         }
 
-    def _dialog_parent(self):
+    def _dialog_parent(self) -> Any:
         return FreeCADGui.getMainWindow()
 
-    def _get_comment_text(self, title="Add Spatial Comment", initial_text=""):
+    def _get_comment_text(self, title: str = "Add Spatial Comment", initial_text: str = "") -> str | None:
         dialog = QtWidgets.QDialog(self._dialog_parent())
         dialog.setWindowTitle(title)
         dialog.setWindowModality(QtCore.Qt.WindowModal)
@@ -283,7 +288,7 @@ class AddSpatialCommentCommand:
             return None
         return editor.toPlainText().strip()
 
-    def _show_comment_dialog(self):
+    def _show_comment_dialog(self) -> None:
         from .rpc_server import FreeCADRPC
 
         doc = FreeCAD.ActiveDocument
@@ -312,7 +317,7 @@ class AddSpatialCommentCommand:
                 result.get("error", "Unknown error"),
             )
 
-    def Activated(self):
+    def Activated(self) -> None:
         doc = FreeCAD.ActiveDocument
         if not doc:
             QtWidgets.QMessageBox.warning(
@@ -336,42 +341,43 @@ class AddSpatialCommentCommand:
             "Select a face, edge, vertex, object, or picked point to add a spatial comment.",
         )
 
-    def IsActive(self):
+    def IsActive(self) -> bool:
         return FreeCAD.ActiveDocument is not None
 
 
 class SyncSpatialCommentsCommand:
-    def GetResources(self):
+    def GetResources(self) -> dict[str, str]:
         return {
             "MenuText": "Sync Spatial Comments",
             "ToolTip": "Sync MCP comment markers with the sidecar JSON.",
         }
 
-    def Activated(self):
+    def Activated(self) -> None:
         doc = FreeCAD.ActiveDocument
         if doc:
-            render_comment_markers(doc)
+            try:
+                render_comment_markers(doc)
+            except Exception as exc:
+                _report_server_command(f"Could not sync comments: {exc}", error=True)
 
-    def IsActive(self):
+    def IsActive(self) -> bool:
         return FreeCAD.ActiveDocument is not None
 
 
 class EditSpatialCommentCommand:
-    def GetResources(self):
+    def GetResources(self) -> dict[str, str]:
         return {
             "MenuText": "Edit Spatial Comment",
             "ToolTip": "Edit the text of an unresolved MCP spatial comment.",
         }
 
-    def _dialog_parent(self):
+    def _dialog_parent(self) -> Any:
         return FreeCADGui.getMainWindow()
 
-    def _get_updated_comment_text(self, current_text):
-        command = AddSpatialCommentCommand()
-        command._dialog_parent = self._dialog_parent
-        return command._get_comment_text("Edit Spatial Comment", current_text)
+    def _get_updated_comment_text(self, current_text: str) -> str | None:
+        return AddSpatialCommentCommand()._get_comment_text("Edit Spatial Comment", current_text)
 
-    def Activated(self):
+    def Activated(self) -> None:
         from .rpc_server import FreeCADRPC
 
         doc = FreeCAD.ActiveDocument
@@ -383,7 +389,9 @@ class EditSpatialCommentCommand:
             )
             return
 
-        comments = comments_list_comments(doc, {"include_resolved": False})
+        comments = _read_spatial_comments(doc, {"include_resolved": False})
+        if comments is None:
+            return
         if not comments:
             QtWidgets.QMessageBox.information(
                 self._dialog_parent(),
@@ -396,8 +404,10 @@ class EditSpatialCommentCommand:
             f"{c['id']} — [{c.get('status', 'open')}] {c.get('text', '')[:60]}"
             for c in comments
         ]
+        selected_id = _selected_marker_comment_id()
+        index = next((i for i, item in enumerate(comments) if item["id"] == selected_id), 0)
         label, ok = QtWidgets.QInputDialog.getItem(
-            self._dialog_parent(), "Edit Spatial Comment", "Comment:", labels, 0, False
+            self._dialog_parent(), "Edit Spatial Comment", "Comment:", labels, index, False
         )
         if not ok:
             return
@@ -428,11 +438,19 @@ class EditSpatialCommentCommand:
                 result.get("error", "Unknown error"),
             )
 
-    def IsActive(self):
+    def IsActive(self) -> bool:
         return FreeCAD.ActiveDocument is not None
 
 
-def _confirm_spatial_comment_resolution(doc, selected):
+def _read_spatial_comments(doc: Any, filters: dict[str, Any]) -> list[dict[str, Any]] | None:
+    try:
+        return comments_list_comments(doc, filters)
+    except Exception as exc:
+        _report_server_command(f"Could not read comments: {exc}", error=True)
+        return None
+
+
+def _confirm_spatial_comment_resolution(doc: Any, selected: dict[str, Any]) -> None:
     from .rpc_server import FreeCADRPC
 
     note = selected.get("resolution_note") or "No resolution note supplied."
@@ -455,105 +473,55 @@ def _confirm_spatial_comment_resolution(doc, selected):
         )
 
 
-def _selected_marker_comment_id():
-    for obj in FreeCADGui.Selection.getSelection():
-        comment_id = getattr(obj, "MCPCommentId", None)
-        if comment_id:
-            return comment_id
+def _selected_marker_comment_id() -> str | None:
+    selected = FreeCADGui.Selection.getSelection()
+    if len(selected) == 1 and getattr(selected[0], "Document", None) is FreeCAD.ActiveDocument:
+        return marker_comment_id(selected[0])
     return None
 
 
-def _is_tree_context_widget(widget) -> bool:
-    while widget is not None:
-        meta_name = widget.metaObject().className()
-        if widget.objectName() == "DocumentTreeItems" or "Tree" in meta_name:
-            return True
-        widget = widget.parent()
-    return False
+class DeleteSelectedSpatialCommentCommand:
+    def GetResources(self) -> dict[str, str]:
+        return {
+            "MenuText": "Delete Spatial Comment",
+            "ToolTip": "Permanently remove the selected comment and its marker.",
+        }
 
+    def IsActive(self) -> bool:
+        return _selected_marker_comment_id() is not None
 
-def _document_has_spatial_comments() -> bool:
-    doc = FreeCAD.ActiveDocument
-    if doc is None:
-        return False
-    if doc.getObject("MCP_Comment_Markers") is not None:
-        return True
-    return bool(comments_list_comments(doc, {"include_resolved": True}))
+    def Activated(self) -> None:
+        from .rpc_server import FreeCADRPC
 
-
-def _append_spatial_comment_context_action(retries_left=4):
-    popup = QtWidgets.QApplication.activePopupWidget()
-    if popup is None:
-        if retries_left > 0:
-            QtCore.QTimer.singleShot(
-                25,
-                lambda: _append_spatial_comment_context_action(retries_left - 1),
-            )
-        return
-    if not isinstance(popup, QtWidgets.QMenu):
-        return
-    if not _document_has_spatial_comments():
-        return
-
-    for action in list(popup.actions()):
-        if action.text().startswith("Edit MCP Comment:"):
-            popup.removeAction(action)
-
-    if any(action.text() == "Spatial Comment" for action in popup.actions()):
-        return
-
-    spatial_menu = popup.addMenu("Spatial Comment")
-    edit_action = spatial_menu.addAction("Edit Spatial Comment")
-    edit_action.setObjectName("MCPEditSpatialCommentAction")
-    edit_action.triggered.connect(
-        lambda checked=False: FreeCADGui.runCommand("Edit_Spatial_Comment")
-    )
-
-    confirm_action = spatial_menu.addAction("Confirm Comment Resolution")
-    confirm_action.setObjectName("MCPConfirmSpatialCommentAction")
-    confirm_action.triggered.connect(
-        lambda checked=False: FreeCADGui.runCommand(
-            "Confirm_Selected_Spatial_Comment_Resolution"
-        )
-    )
-
-
-class _SpatialCommentTreeContextFilter(QtCore.QObject):
-    def eventFilter(self, watched, event):
-        if (
-            event.type() == QtCore.QEvent.ContextMenu
-            and _document_has_spatial_comments()
-            and _is_tree_context_widget(watched)
-        ):
-            QtCore.QTimer.singleShot(0, _append_spatial_comment_context_action)
-        return False
-
-
-_spatial_comment_tree_context_filter = None
-
-
-def install_spatial_comment_tree_context_menu() -> None:
-    global _spatial_comment_tree_context_filter
-    app = QtWidgets.QApplication.instance()
-    if app is None:
-        return
-    if _spatial_comment_tree_context_filter is None:
-        _spatial_comment_tree_context_filter = _SpatialCommentTreeContextFilter(app)
-        app.installEventFilter(_spatial_comment_tree_context_filter)
+        doc = FreeCAD.ActiveDocument
+        comment_id = _selected_marker_comment_id()
+        if not doc or not comment_id:
+            return
+        if QtWidgets.QMessageBox.question(
+            FreeCADGui.getMainWindow(), "Delete Spatial Comment",
+            "Delete the selected comment from the comment file? This cannot be undone.",
+            QtWidgets.QMessageBox.Yes | QtWidgets.QMessageBox.No, QtWidgets.QMessageBox.No,
+        ) != QtWidgets.QMessageBox.Yes:
+            return
+        result = FreeCADRPC()._delete_spatial_comment_gui(doc.Name, comment_id)
+        if not result.get("success"):
+            _report_server_command(result["error"], error=True)
 
 
 class ConfirmSpatialCommentResolutionCommand:
-    def GetResources(self):
+    def GetResources(self) -> dict[str, str]:
         return {
             "MenuText": "Confirm Comment Resolution",
             "ToolTip": "Confirm a proposed MCP comment resolution.",
         }
 
-    def Activated(self):
+    def Activated(self) -> None:
         doc = FreeCAD.ActiveDocument
         if not doc:
             return
-        comments = comments_list_comments(doc, {"status": "resolution_proposed"})
+        comments = _read_spatial_comments(doc, {"status": "resolution_proposed"})
+        if comments is None:
+            return
         if not comments:
             QtWidgets.QMessageBox.information(
                 None, "Spatial Comments", "No proposed resolutions to confirm."
@@ -569,18 +537,18 @@ class ConfirmSpatialCommentResolutionCommand:
         selected = next(c for c in comments if c["id"] == comment_id)
         _confirm_spatial_comment_resolution(doc, selected)
 
-    def IsActive(self):
+    def IsActive(self) -> bool:
         return FreeCAD.ActiveDocument is not None
 
 
 class ConfirmSelectedSpatialCommentResolutionCommand:
-    def GetResources(self):
+    def GetResources(self) -> dict[str, str]:
         return {
             "MenuText": "Confirm Comment Resolution",
             "ToolTip": "Confirm the proposed resolution for the selected MCP spatial comment marker.",
         }
 
-    def Activated(self):
+    def Activated(self) -> None:
         doc = FreeCAD.ActiveDocument
         comment_id = _selected_marker_comment_id()
         if not doc or not comment_id:
@@ -591,7 +559,9 @@ class ConfirmSelectedSpatialCommentResolutionCommand:
             )
             return
 
-        comments = comments_list_comments(doc, {"include_resolved": True})
+        comments = _read_spatial_comments(doc, {"include_resolved": True})
+        if comments is None:
+            return
         selected = next((c for c in comments if c.get("id") == comment_id), None)
         if not selected:
             QtWidgets.QMessageBox.warning(
@@ -610,38 +580,17 @@ class ConfirmSelectedSpatialCommentResolutionCommand:
 
         _confirm_spatial_comment_resolution(doc, selected)
 
-    def IsActive(self):
+    def IsActive(self) -> bool:
         return (
             FreeCAD.ActiveDocument is not None
             and _selected_marker_comment_id() is not None
         )
 
 
-class SpatialCommentMarkerDeleteObserver:
-    """Delete sidecar comments when their marker objects are deleted from the tree."""
-
-    def slotDeletedObject(self, obj):
-        if is_marker_delete_sync_suppressed():
-            return
-        comment_id = getattr(obj, "MCPCommentId", None)
-        if not comment_id:
-            return
-        doc = getattr(obj, "Document", None)
-        if doc is None:
-            return
-        try:
-            if comments_delete_comment(doc, comment_id):
-                FreeCAD.Console.PrintMessage(
-                    f"MCP spatial comment deleted from sidecar: {comment_id}\n"
-                )
-        except Exception as e:
-            FreeCAD.Console.PrintWarning(
-                f"Could not delete MCP spatial comment {comment_id} from sidecar: {e}\n"
-            )
-
-
-_spatial_comment_marker_delete_observer = SpatialCommentMarkerDeleteObserver()
-FreeCAD.addDocumentObserver(_spatial_comment_marker_delete_observer)
+# An annotation can disappear during undo, group removal, or a cancelled edit.
+# Only an explicit comment command may delete the corresponding sidecar entry.
+_spatial_comment_observer = CommentSaveObserver()
+FreeCAD.addDocumentObserver(_spatial_comment_observer)
 
 
 def register_commands() -> None:
@@ -662,7 +611,7 @@ def register_commands() -> None:
         "Confirm_Selected_Spatial_Comment_Resolution",
         ConfirmSelectedSpatialCommentResolutionCommand(),
     )
-    install_spatial_comment_tree_context_menu()
+    FreeCADGui.addCommand("Delete_Selected_Spatial_Comment", DeleteSelectedSpatialCommentCommand())
 
 
 def schedule_toggle_sync() -> None:

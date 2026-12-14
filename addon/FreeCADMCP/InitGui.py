@@ -36,13 +36,16 @@ class FreeCADMCPAddonWorkbench(_WorkbenchBase):
             "Toggle_Remote_Connections",
             "Configure_Allowed_IPs",
             "Set_Auth_Token",
+        ]
+        comment_commands = [
             "Add_Spatial_Comment",
             "Edit_Spatial_Comment",
             "Sync_Spatial_Comments",
             "Confirm_Spatial_Comment_Resolution",
         ]
         self.appendToolbar("FreeCAD MCP", commands)
-        self.appendMenu("FreeCAD MCP", commands)
+        self.appendToolbar("Spatial Comments", comment_commands)
+        self.appendMenu("FreeCAD MCP", commands + ["Separator"] + comment_commands)
 
     def Activated(self):
         pass
@@ -50,11 +53,15 @@ class FreeCADMCPAddonWorkbench(_WorkbenchBase):
     def Deactivated(self):
         pass
 
-    def ContextMenu(self, recipient):
-        self.appendContextMenu(
-            "Spatial Comment",
-            ["Edit_Spatial_Comment", "Confirm_Selected_Spatial_Comment_Resolution"],
-        )
+    def ContextMenu(self, recipient: str) -> None:
+        from rpc_server.commands import _selected_marker_comment_id
+
+        if recipient == "Tree" and _selected_marker_comment_id() is not None:
+            self.appendContextMenu(
+                "Spatial Comment",
+                ["Edit_Spatial_Comment", "Confirm_Selected_Spatial_Comment_Resolution",
+                 "Delete_Selected_Spatial_Comment"],
+            )
 
     def GetClassName(self):
         return "Gui::PythonWorkbench"

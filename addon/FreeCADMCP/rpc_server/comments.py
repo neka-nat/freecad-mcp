@@ -1,92 +1,31 @@
+"""Validate spatial comments and synchronize their FreeCAD markers on the GUI thread."""
+
 from __future__ import annotations
 
-import json
-import os
+import math
+import re
 import uuid
-from contextlib import contextmanager
-from datetime import UTC, datetime
-from typing import Any, Literal
+from contextlib import nullcontext
+from datetime import datetime, timezone
+from typing import Any
 
 import FreeCAD
 import FreeCADGui
 
-CommentKind = Literal["edit_request", "approval"]
-CommentStatus = Literal["open", "resolution_proposed", "resolved"]
-AnchorType = Literal["point", "object", "subelement"]
+from rpc_server.comment_store import (
+    load_comment_store as _read_store,
+    published_comments,
+    save_comment_store,
+    sidecar_path_for_doc,
+)
 
 ALLOWED_KINDS = {"edit_request", "approval"}
 ALLOWED_STATUSES = {"open", "resolution_proposed", "resolved"}
 ALLOWED_ANCHOR_TYPES = {"point", "object", "subelement"}
-_MARKER_DELETE_SYNC_SUPPRESSIONS = 0
-
-
-@contextmanager
-def suppress_marker_delete_sync():
-    """Temporarily ignore marker removals that are part of marker re-rendering."""
-    global _MARKER_DELETE_SYNC_SUPPRESSIONS
-    _MARKER_DELETE_SYNC_SUPPRESSIONS += 1
-    try:
-        yield
-    finally:
-        _MARKER_DELETE_SYNC_SUPPRESSIONS -= 1
-
-
-def is_marker_delete_sync_suppressed() -> bool:
-    return _MARKER_DELETE_SYNC_SUPPRESSIONS > 0
 
 
 def now_iso() -> str:
-    return datetime.now(UTC).isoformat()
-
-
-def sidecar_path_for_doc(doc: Any) -> str:
-    """Return the comment sidecar path for a FreeCAD document."""
-    if getattr(doc, "FileName", None):
-        return doc.FileName + ".comments.json"
-
-    base_dir = os.path.join(FreeCAD.getUserAppDataDir(), "freecad_mcp_comments")
-    os.makedirs(base_dir, exist_ok=True)
-    return os.path.join(base_dir, f"{doc.Name}.comments.json")
-
-
-def _empty_store(doc: Any, **extra: Any) -> dict[str, Any]:
-    store = {"version": 1, "document": doc.Name, "comments": []}
-    store.update(extra)
-    return store
-
-
-def load_comment_store(doc: Any) -> dict[str, Any]:
-    """Load sidecar JSON, quarantining malformed files instead of crashing RPC calls."""
-    path = sidecar_path_for_doc(doc)
-    if not os.path.exists(path):
-        return _empty_store(doc)
-
-    try:
-        with open(path, encoding="utf-8") as f:
-            data = json.load(f)
-        if not isinstance(data, dict) or not isinstance(data.get("comments"), list):
-            raise TypeError("sidecar must be a JSON object with a comments list")
-        return data
-    except (OSError, json.JSONDecodeError, TypeError, ValueError) as e:
-        corrupt_path = path + ".corrupt"
-        try:
-            os.replace(path, corrupt_path)
-        except OSError:
-            corrupt_path = path
-        FreeCAD.Console.PrintWarning(
-            f"MCP comments sidecar could not be loaded ({e}); moved to {corrupt_path}\n"
-        )
-        return _empty_store(doc, load_error=str(e), corrupt_path=corrupt_path)
-
-
-def save_comment_store(doc: Any, store: dict[str, Any]) -> None:
-    path = sidecar_path_for_doc(doc)
-    os.makedirs(os.path.dirname(path), exist_ok=True)
-    store["version"] = int(store.get("version", 1))
-    store["document"] = doc.Name
-    store["sidecar_path"] = path
-    with open(path, "w", encoding="utf-8") as f:
-        json.dump(store, f, indent=2, ensure_ascii=False)
+    return datetime.now(timezone.utc).isoformat()
 
 
 def _validate_kind_status(kind: str, status: str) -> None:
@@ -97,13 +36,45 @@ def _validate_kind_status(kind: str, status: str) -> None:
 
 
 def _validate_anchor(anchor: dict[str, Any]) -> None:
+    if not isinstance(anchor, dict):
+        raise ValueError("Comment anchor must be an object.")
     anchor_type = anchor.get("type", "point")
     if anchor_type not in ALLOWED_ANCHOR_TYPES:
         raise ValueError(f"Invalid anchor type: {anchor_type!r}")
-    if anchor_type == "subelement" and not anchor.get("subelement"):
-        raise ValueError(
-            "Subelement anchors require a subelement value such as Face1, Edge2, or Vertex3."
-        )
+    subelement = anchor.get("subelement")
+    if anchor_type != "point" or subelement:
+        if not isinstance(anchor.get("object_name"), str) or not anchor["object_name"].strip():
+            raise ValueError("An object or subelement anchor requires object_name.")
+    if anchor_type == "subelement" or subelement:
+        if not isinstance(subelement, str) or not re.fullmatch(r"(Face|Edge|Vertex)[1-9][0-9]*", subelement):
+            raise ValueError("Select a face, edge, or vertex such as Face1, Edge2, or Vertex3.")
+    if anchor.get("position") is not None:
+        _validate_position(anchor["position"])
+
+
+def _validate_position(position: Any) -> None:
+    if not isinstance(position, dict) or any(
+        type(position.get(axis)) not in (int, float) or not math.isfinite(position[axis])
+        for axis in "xyz"
+    ):
+        raise ValueError("A comment position requires finite numeric x, y and z coordinates.")
+
+
+def _validate_store(store: dict[str, Any]) -> None:
+    ids: set[str] = set()
+    for item in store["comments"]:
+        if not isinstance(item, dict):
+            raise ValueError("Invalid comment record.")
+        key = item.get("id")
+        if not isinstance(key, str) or not re.fullmatch(r"[a-zA-Z0-9_-]{1,128}", key) or key in ids:
+            raise ValueError("Each comment requires a valid, unique id.")
+        ids.add(key)
+        if not isinstance(item.get("text"), str) or not item["text"].strip():
+            raise ValueError("Comment text is required.")
+        _validate_kind_status(item.get("kind"), item.get("status"))
+        anchor = item.get("anchor")
+        _validate_anchor(anchor)
+        _validate_position(anchor.get("position"))
 
 
 def _vec(value: Any) -> dict[str, float] | None:
@@ -195,6 +166,7 @@ def build_geometry_signature(
 
 def _enrich_anchor(doc: Any, anchor: dict[str, Any]) -> dict[str, Any]:
     _validate_anchor(anchor)
+    anchor = dict(anchor)
     anchor.setdefault("type", "point")
 
     object_name = anchor.get("object_name")
@@ -208,8 +180,10 @@ def _enrich_anchor(doc: Any, anchor: dict[str, Any]) -> dict[str, Any]:
     signature = build_geometry_signature(
         obj, anchor.get("subelement"), anchor.get("position")
     )
-    anchor.setdefault("geometry_signature", signature)
-    if not anchor.get("position"):
+    if anchor.get("subelement") and signature.get("center") is None:
+        raise ValueError(f"Comment subelement {anchor['subelement']!r} not found on {object_name!r}.")
+    anchor["geometry_signature"] = signature
+    if anchor.get("position") is None:
         anchor["position"] = signature.get("center")
     if anchor.get("subelement"):
         anchor["type"] = "subelement"
@@ -235,10 +209,8 @@ def anchor_from_selection(doc: Any) -> dict[str, Any]:
 
     signature = build_geometry_signature(obj, subelement, point)
     if point is None:
-        if subelement and signature.get("center"):
-            point = signature["center"]
-        elif hasattr(obj, "Placement"):
-            point = _vec(obj.Placement.Base)
+        point = signature.get("center")
+    _validate_position(point)
 
     return {
         "type": "subelement" if subelement else "object",
@@ -249,25 +221,46 @@ def anchor_from_selection(doc: Any) -> dict[str, Any]:
     }
 
 
-def create_comment(doc: Any, data: dict[str, Any]) -> dict[str, Any]:
-    text = str(data.get("text", "")).strip()
-    if not text:
-        raise ValueError("Comment text is required.")
+def load_comment_store(doc: Any) -> dict[str, Any]:
+    try:
+        store = _read_store(doc)
+    except FileNotFoundError as exc:
+        if any(marker_comment_id(obj) for obj in getattr(doc, "Objects", ())):
+            raise ValueError(f"Restore the missing comment file at {sidecar_path_for_doc(doc)}.") from exc
+        return {"version": 1, "document": doc.Name, "comments": []}
+    _validate_store(store)
+    return store
 
+
+def _save_change(doc: Any, store: dict[str, Any], render: bool) -> None:
+    _validate_store(store)
+    if render:
+        _apply_markers(doc, store, persist=True)
+    else:
+        save_comment_store(doc, store)
+
+
+def create_comment(doc: Any, data: dict[str, Any], *, render: bool = False) -> dict[str, Any]:
+    text = data.get("text")
+    if not isinstance(text, str) or not text.strip():
+        raise ValueError("Comment text is required.")
+    if data.get("status", "open") != "open":
+        raise ValueError("New comments must start open.")
     store = load_comment_store(doc)
     comment_id = data.get("id") or str(uuid.uuid4())
     thread_id = data.get("thread_id") or comment_id
     kind = data.get("kind", "edit_request")
-    status = data.get("status", "open")
-    _validate_kind_status(kind, status)
-    anchor = _enrich_anchor(doc, data.get("anchor") or anchor_from_selection(doc))
+    anchor = data.get("anchor")
+    if anchor is None:
+        anchor = anchor_from_selection(doc)
+    anchor = _enrich_anchor(doc, anchor)
 
     comment = {
         "id": comment_id,
         "thread_id": thread_id,
-        "text": text,
+        "text": text.strip(),
         "kind": kind,
-        "status": status,
+        "status": "open",
         "author": data.get("author", "user"),
         "anchor": anchor,
         "created_at": now_iso(),
@@ -276,15 +269,15 @@ def create_comment(doc: Any, data: dict[str, Any]) -> dict[str, Any]:
         "resolution_note": None,
         "thumbnail_png_base64": data.get("thumbnail_png_base64"),
     }
-    store.setdefault("comments", []).append(comment)
-    save_comment_store(doc, store)
+    store["comments"].append(comment)
+    _save_change(doc, store, render)
     return comment
 
 
 def list_comments(
     doc: Any, filters: dict[str, Any] | None = None
 ) -> list[dict[str, Any]]:
-    comments = load_comment_store(doc).get("comments", [])
+    comments = load_comment_store(doc)["comments"]
     filters = filters or {}
 
     if filters.get("status"):
@@ -304,7 +297,7 @@ def list_comments(
 
 
 def update_comment(
-    doc: Any, comment_id: str, patch: dict[str, Any]
+    doc: Any, comment_id: str, patch: dict[str, Any], *, render: bool = False
 ) -> dict[str, Any] | None:
     if patch.get("status") == "resolved":
         raise ValueError(
@@ -314,6 +307,8 @@ def update_comment(
     store = load_comment_store(doc)
     for comment in store.get("comments", []):
         if comment.get("id") == comment_id:
+            if comment.get("status") == "resolved":
+                raise ValueError("This comment has already been resolved.")
             kind = patch.get("kind", comment.get("kind", "edit_request"))
             status = patch.get("status", comment.get("status", "open"))
             _validate_kind_status(kind, status)
@@ -327,7 +322,7 @@ def update_comment(
                 if key in patch:
                     comment[key] = patch[key]
             comment["updated_at"] = now_iso()
-            save_comment_store(doc, store)
+            _save_change(doc, store, render)
             return comment
     return None
 
@@ -336,103 +331,141 @@ def confirm_comment_resolution(
     doc: Any,
     comment_id: str,
     resolution_note: str | None = None,
+    *,
+    render: bool = False,
 ) -> dict[str, Any] | None:
     store = load_comment_store(doc)
     for comment in store.get("comments", []):
         if comment.get("id") == comment_id:
+            if comment.get("status") != "resolution_proposed":
+                raise ValueError("A proposed resolution is required before confirming.")
             comment["status"] = "resolved"
             if resolution_note is not None:
                 comment["resolution_note"] = resolution_note
             comment["resolved_at"] = now_iso()
             comment["updated_at"] = now_iso()
-            save_comment_store(doc, store)
+            _save_change(doc, store, render)
             return comment
     return None
 
 
-def delete_comment(doc: Any, comment_id: str) -> bool:
+def delete_comment(doc: Any, comment_id: str, *, render: bool = False) -> bool:
     store = load_comment_store(doc)
     before = len(store.get("comments", []))
     store["comments"] = [
         c for c in store.get("comments", []) if c.get("id") != comment_id
     ]
-    save_comment_store(doc, store)
-    return len(store["comments"]) != before
+    if len(store["comments"]) == before:
+        return False
+    _save_change(doc, store, render)
+    return True
 
 
-def _detach_from_external_parents(
-    obj: Any, allowed_parents: tuple[Any, ...] = ()
-) -> None:
-    """Keep comment marker objects out of active Parts/Bodies in the tree."""
-    for parent in list(getattr(obj, "InList", [])):
-        if parent in allowed_parents:
-            continue
-        remove_object = getattr(parent, "removeObject", None)
-        if not callable(remove_object):
-            continue
-        try:
-            remove_object(obj)
-        except (AttributeError, TypeError, ValueError, RuntimeError) as e:
-            FreeCAD.Console.PrintWarning(
-                f"Could not detach MCP comment marker from {parent.Name}: {e}\n"
-            )
+def _detach_new_marker(obj: Any) -> None:
+    """FreeCAD can insert a new object into the active Part or Body."""
+    for parent in list(obj.InList):
+        if obj in getattr(parent, "Group", ()):
+            parent.removeObject(obj)
 
 
-def _marker_group(doc: Any) -> Any:
-    group = doc.getObject("MCP_Comment_Markers")
+def _tag(obj: Any, key: str, value: str) -> None:
+    obj.addProperty("App::PropertyString", key, "MCP", "Spatial comment ownership")
+    setattr(obj, key, value)
+    obj.setEditorMode(key, 1)
+
+
+def _is_marker_group(obj: Any) -> bool:
+    return (
+        obj.TypeId == "App::DocumentObjectGroup"
+        and getattr(obj, "MCPCommentGroup", None) == f"FreeCADMCP/1/{obj.Name}"
+    )
+
+
+def marker_comment_id(obj: Any) -> str | None:
+    """A matching name, a copied property, or group membership alone is insufficient."""
+    if getattr(obj, "TypeId", None) != "App::Annotation" or not getattr(obj, "MCPCommentId", None):
+        return None
+    for group in obj.InList:
+        if (_is_marker_group(group) and obj in group.Group
+                and getattr(obj, "MCPCommentMarker", None) == f"{group.MCPCommentGroup}/{obj.Name}"):
+            return obj.MCPCommentId
+    return None
+
+
+def _sync_markers(doc: Any, store: dict[str, Any]) -> int:
+    desired = {
+        item["id"]: (number, item)
+        for number, item in enumerate(store["comments"], 1)
+        if item["status"] != "resolved"
+    }
+    group = next((obj for obj in doc.Objects if _is_marker_group(obj)), None)
     if group is None:
+        if not desired:
+            return 0
+        # FreeCAD assigns a unique Name if a user's group already uses this one.
         group = doc.addObject("App::DocumentObjectGroup", "MCP_Comment_Markers")
-    _detach_from_external_parents(group)
-    return group
+        _tag(group, "MCPCommentGroup", f"FreeCADMCP/1/{group.Name}")
+        _detach_new_marker(group)
+
+    markers = {}
+    for obj in list(group.Group):
+        key = marker_comment_id(obj)
+        if not key:
+            continue
+        if any(parent != group for parent in obj.InList):
+            raise ValueError(f"Comment marker {obj.Name} is in use by another object.")
+        if key not in desired:
+            doc.removeObject(obj.Name)
+        else:
+            markers[key] = obj
+
+    for key, (number, item) in desired.items():
+        marker = markers.get(key)
+        if marker is None:
+            # An annotation has no solid or mass to include in model calculations.
+            marker = doc.addObject("App::Annotation", "MCP_Comment")
+            _tag(marker, "MCPCommentId", key)
+            _tag(marker, "MCPCommentMarker", f"{group.MCPCommentGroup}/{marker.Name}")
+            _detach_new_marker(marker)
+            group.addObject(marker)
+            if marker_comment_id(marker) != key:
+                raise RuntimeError("Could not attach the comment marker to its group.")
+        point = item["anchor"]["position"]
+        marker.Position = FreeCAD.Vector(point["x"], point["y"], point["z"])
+        marker.LabelText = [f"[{number}]"]
+        marker.Label = f"[{number}] {item['text'].splitlines()[0][:60]}"
+        view = getattr(marker, "ViewObject", None)
+        if view:
+            view.FontSize = 16
+            view.TextColor = (0.0, 0.55, 0.2) if item["status"] == "resolution_proposed" else (0.9, 0.35, 0.0)
+    doc.recompute()
+    return len(desired)
 
 
-def _comment_position(comment: dict[str, Any]) -> dict[str, float] | None:
-    anchor = comment.get("anchor", {})
-    return anchor.get("position") or anchor.get("geometry_signature", {}).get("center")
-
-
-def _marker_color(comment: dict[str, Any]) -> tuple[float, float, float, float]:
-    if comment.get("status") == "resolution_proposed":
-        return (0.0, 0.75, 0.2, 1.0)
-    return (1.0, 0.7, 0.0, 1.0)
+def _apply_markers(doc: Any, store: dict[str, Any], *, persist: bool) -> int:
+    """Roll back marker edits if rendering or publication of the sidecar fails."""
+    if doc.HasPendingTransaction:
+        raise RuntimeError("Finish the current document transaction before changing comments.")
+    undo_mode = doc.UndoMode
+    try:
+        if not undo_mode:
+            doc.UndoMode = 1
+        doc.openTransaction("Sync spatial comments")
+        try:
+            count = _sync_markers(doc, store)
+            with published_comments(doc, store) if persist else nullcontext():
+                doc.commitTransaction()
+            return count
+        except BaseException:
+            doc.abortTransaction()
+            doc.recompute()
+            raise
+    finally:
+        if not undo_mode:
+            doc.UndoMode = undo_mode
 
 
 def render_comment_markers(doc: Any) -> dict[str, Any]:
-    group = _marker_group(doc)
-    with suppress_marker_delete_sync():
-        for child in list(getattr(group, "Group", [])):
-            try:
-                doc.removeObject(child.Name)
-            except (AttributeError, TypeError, ValueError, RuntimeError) as e:
-                FreeCAD.Console.PrintWarning(
-                    f"Could not remove old MCP comment marker {child.Name}: {e}\n"
-                )
-
-    marker_count = 0
-    for comment in list_comments(doc, {"include_resolved": False}):
-        position = _comment_position(comment)
-        if not position:
-            continue
-        marker = doc.addObject(
-            "Part::Sphere",
-            f"MCP_Comment_{comment['id'].replace('-', '_')[:16]}",
-        )
-        _detach_from_external_parents(marker)
-        marker.Radius = 1.5
-        marker.Placement.Base = FreeCAD.Vector(
-            position["x"], position["y"], position["z"]
-        )
-        marker.addProperty(
-            "App::PropertyString", "MCPCommentId", "MCP", "Spatial comment id"
-        )
-        marker.MCPCommentId = comment["id"]
-        marker.Label = f"MCP Comment: {comment.get('text', '')[:40]}"
-        if hasattr(marker, "ViewObject") and marker.ViewObject:
-            marker.ViewObject.ShapeColor = _marker_color(comment)
-            marker.ViewObject.Transparency = 20
-        group.addObject(marker)
-        _detach_from_external_parents(marker, (group,))
-        marker_count += 1
-
-    doc.recompute()
-    return {"success": True, "marker_count": marker_count}
+    store = load_comment_store(doc)
+    count = _apply_markers(doc, store, persist=False)
+    return {"success": True, "marker_count": count}
