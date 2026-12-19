@@ -1095,6 +1095,9 @@ def main():
     import os
 
     parser = argparse.ArgumentParser()
+    from .version import __version__
+
+    parser.add_argument("--version", action="version", version=f"freecad-mcp {__version__}")
     parser.add_argument("--restricted", action="store_true", help="Disable Python/headless/FEM and require an owner-configured restricted FreeCAD addon")
     parser.add_argument("--only-text-feedback", action="store_true", help="Only return text feedback")
     parser.add_argument("--host", type=_validate_host, default="localhost", help="Host address of the FreeCAD RPC server to connect to (default: localhost)")
