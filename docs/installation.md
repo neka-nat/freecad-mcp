@@ -68,6 +68,9 @@ so FreeCAD never finds the workbench. For older unversioned installations,
 replace `v1-1\Mod` with `Mod`. Verify afterwards that
 `$mod\FreeCADMCP\InitGui.py` exists.
 
+On Windows you can also install `uv`/`uvx` with winget instead of the
+PowerShell installer: `winget install uv`.
+
 Ubuntu:
 
 ```bash
