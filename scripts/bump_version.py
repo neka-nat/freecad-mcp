@@ -12,6 +12,7 @@ import xml.etree.ElementTree as ET
 
 ROOT = Path(__file__).resolve().parents[1]
 METADATA = ROOT / "addon" / "FreeCADMCP" / "package.xml"
+ROOT_METADATA = ROOT / "package.xml"  # Addon Manager manifest at the repo root
 REGISTRY = ROOT / "server.json"
 NAMESPACE = "{https://wiki.freecad.org/Package_Metadata}"
 
@@ -85,13 +86,30 @@ def bump_release(metadata: Path, registry: Path, new_version: str, release_date:
             package["version"] = new_version
     registry_text = json.dumps(data, indent=2, ensure_ascii=False) + "\n"
     original = metadata.read_text(encoding="utf-8")
+    root_metadata = ROOT_METADATA if metadata == METADATA else None
+    root_original = (
+        root_metadata.read_text(encoding="utf-8")
+        if root_metadata is not None and root_metadata.exists()
+        else None
+    )
     previous = bump_version(metadata, new_version, release_date)
     try:
+        if root_original is not None:
+            # Keep the Addon Manager manifest at the repo root in sync.
+            if read_version(root_metadata) == previous:
+                bump_version(root_metadata, new_version, release_date)
+            elif read_version(root_metadata) != new_version:
+                raise ValueError(
+                    f"Root package.xml version {read_version(root_metadata)} "
+                    f"!= addon package.xml version {previous}"
+                )
         if registry_text != registry.read_text(encoding="utf-8"):
             atomic_write(registry, registry_text)
-    except OSError:
+    except (OSError, ValueError):
         if metadata.read_text(encoding="utf-8") != original:
             atomic_write(metadata, original)
+        if root_original is not None and root_metadata.read_text(encoding="utf-8") != root_original:
+            atomic_write(root_metadata, root_original)
         raise
     return previous
 
@@ -108,6 +126,11 @@ def main() -> None:
             actual = installed_version("freecad-mcp")
             if actual != expected:
                 raise ValueError(f"Installed version {actual} != package.xml version {expected}")
+            if ROOT_METADATA.exists() and read_version(ROOT_METADATA) != expected:
+                raise ValueError(
+                    f"Root package.xml version {read_version(ROOT_METADATA)} "
+                    f"!= addon package.xml version {expected}"
+                )
             check_registry(REGISTRY, expected)
             print(f"Package, addon and registry version: {expected}")
         else:

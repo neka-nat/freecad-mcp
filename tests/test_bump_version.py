@@ -136,3 +136,17 @@ def test_registry_write_failure_restores_xml(metadata: Path, tmp_path: Path, mon
         bump.bump_release(metadata, registry, "1.2.4", date(2026, 11, 16))
     assert metadata.read_text() == XML
     assert registry.read_bytes() == original_registry
+
+
+def test_release_syncs_root_addon_manager_manifest(
+    metadata: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    root_metadata = tmp_path / "package.xml"
+    root_metadata.write_text(XML, encoding="utf-8")
+    registry = tmp_path / "server.json"
+    registry.write_text(json.dumps({"version": "1.2.3", "packages": [{"identifier": "freecad-mcp", "version": "1.2.3"}]}))
+    monkeypatch.setattr(bump, "METADATA", metadata)
+    monkeypatch.setattr(bump, "ROOT_METADATA", root_metadata)
+    bump.bump_release(metadata, registry, "1.2.4", date(2026, 11, 16))
+    assert bump.read_version(metadata) == "1.2.4"
+    assert bump.read_version(root_metadata) == "1.2.4"
