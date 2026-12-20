@@ -53,6 +53,21 @@ and inspect addon import errors.
 
 Run the commands for your installation from the cloned repository.
 
+Windows, FreeCAD 1.1 (PowerShell):
+
+```powershell
+$mod = "$env:APPDATA\FreeCAD\v1-1\Mod"
+New-Item -ItemType Directory -Force "$mod\FreeCADMCP" | Out-Null
+Copy-Item -Recurse -Force addon\FreeCADMCP\* "$mod\FreeCADMCP\"
+```
+
+Create the destination `FreeCADMCP` folder first, as above. If it does not
+exist, `Copy-Item -Recurse addon\FreeCADMCP $mod` flattens one level and
+drops the addon contents directly into `Mod\` instead of `Mod\FreeCADMCP\`,
+so FreeCAD never finds the workbench. For older unversioned installations,
+replace `v1-1\Mod` with `Mod`. Verify afterwards that
+`$mod\FreeCADMCP\InitGui.py` exists.
+
 Ubuntu:
 
 ```bash
