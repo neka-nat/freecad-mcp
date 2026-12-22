@@ -45,6 +45,11 @@ jobs:
           enable-cache: true
       - run: uv run --locked --with '${{ matrix.mcp-requirement }}' freecad-mcp --help
       - run: uv run --locked --with '${{ matrix.mcp-requirement }}' pytest -q
+      - name: Discover document tools without a running FreeCAD instance
+        run: |
+          uvx mcp-statecheck@0.2.0 check --timeout 30 --output "$RUNNER_TEMP/freecad.json" \
+            --stdio -- uv run --locked --with '${{ matrix.mcp-requirement }}' freecad-mcp
+          jq -e '[.normalized_events[].payload.tools[]?.name] | index("list_documents") != null' "$RUNNER_TEMP/freecad.json"
 
   windows-freecad:
     runs-on: windows-latest
