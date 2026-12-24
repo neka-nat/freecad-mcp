@@ -28,6 +28,7 @@ jobs:
         run: |
           uv run --isolated --no-project --with dist/*.whl python scripts/bump_version.py --check
           uv run --isolated --no-project --with dist/*.whl freecad-mcp --help
+          uv run --isolated --no-project --with dist/*.whl freecad-mcp --version
 
   mcp-sdk-compatibility:
     runs-on: ubuntu-latest
