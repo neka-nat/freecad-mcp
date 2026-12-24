@@ -45,7 +45,8 @@ jobs:
           python-version: "3.12"
           enable-cache: true
       - run: uv run --locked --with '${{ matrix.mcp-requirement }}' freecad-mcp --help
-      - run: uv run --locked --with '${{ matrix.mcp-requirement }}' pytest -q
+      - name: Run tests including CLI tool discovery over stdio
+        run: uv run --locked --with '${{ matrix.mcp-requirement }}' pytest -q
 
   windows-freecad:
     runs-on: windows-latest
