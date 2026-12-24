@@ -159,6 +159,10 @@ Use the [Claude Desktop configuration in the quick start](../README.md#2-connect
 to run the published package with `uvx`. For remote FreeCAD installations, see
 [remote connections](configuration.md#remote-connections).
 
+Use `uvx freecad-mcp --version` to print the MCP server package version and
+exit without connecting to FreeCAD. To check the addon loaded in FreeCAD,
+use the `get_rpc_status` tool after starting the RPC listener.
+
 ### Windows client launch troubleshooting
 
 First confirm that the external server can start with `uvx freecad-mcp --help`.
@@ -190,6 +194,7 @@ repository:
 
 ```bash
 uv sync
+uv run freecad-mcp --version
 uv run freecad-mcp --help
 ```
 

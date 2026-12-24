@@ -55,6 +55,7 @@ from .operations import (
 from .prompt_text import ASSET_CREATION_STRATEGY
 from .responses import ErrorResponse, ToolResponse
 from .server_state import ServerState
+from .version import __version__
 
 
 logging.basicConfig(
@@ -1088,12 +1089,13 @@ def _validate_host(value: str) -> str:
     )
 
 
-def main():
+def main() -> None:
     """Run the MCP server"""
     import argparse
     import os
 
     parser = argparse.ArgumentParser()
+    parser.add_argument("--version", action="version", version=f"freecad-mcp {__version__}")
     parser.add_argument("--restricted", action="store_true", help="Disable Python/headless/FEM and require an owner-configured restricted FreeCAD addon")
     parser.add_argument("--only-text-feedback", action="store_true", help="Only return text feedback")
     parser.add_argument("--host", type=_validate_host, default="localhost", help="Host address of the FreeCAD RPC server to connect to (default: localhost)")
