@@ -20,6 +20,12 @@ cd freecad-mcp
 Copy the `addon/FreeCADMCP` directory into the addon directory for your FreeCAD
 installation. The resulting directory should be `Mod/FreeCADMCP`.
 
+For installations that keep the whole repository, FreeCAD reads the root
+`package.xml` and loads the workbench from `addon/FreeCADMCP`. Keep that layout
+intact. Use one installation method per profile to avoid loading two copies.
+Publication in the [FreeCAD Addon Index](https://www.freecad.org/dev/academy/guides/indexed/)
+requires a separate review.
+
 ### Addon directory
 
 | Platform / installation | Directory |
@@ -43,9 +49,9 @@ import os
 print(os.path.join(FreeCAD.getUserAppDataDir(), "Mod"))
 ```
 
-On Windows, the directory must contain `FreeCADMCP\InitGui.py` directly, for
-example `%APPDATA%\FreeCAD\v1-1\Mod\FreeCADMCP\InitGui.py`. Do not copy the
-whole repository into `Mod` or add a second `FreeCADMCP` directory level. If the
+For a manual copy on Windows, check that `FreeCADMCP\InitGui.py` is directly
+under `Mod`, for example `%APPDATA%\FreeCAD\v1-1\Mod\FreeCADMCP\InitGui.py`.
+Avoid adding a second `FreeCADMCP` directory level. If the
 workbench is missing after restarting FreeCAD, open **View → Panels → Report view**
 and inspect addon import errors.
 
@@ -212,22 +218,26 @@ and restart FreeCAD as well.
 
 ### Update the release version
 
-`addon/FreeCADMCP/package.xml` is the single source of the release version.
-The Python build reads it through Hatchling, and the addon reads the copy shipped
-in its own directory. The MCP server reports its installed package metadata.
+The Python build and the installed addon read the release version from
+`addon/FreeCADMCP/package.xml`. The root `package.xml` mirrors its version and
+date for the Addon Manager. Each manifest has its own workbench path.
 
-From the repository root, update the version and release date together:
+Run the following commands from the repository root, replacing `0.1.35` with
+the next release version.
 
 ```bash
-uv run --no-project python scripts/bump_version.py 0.1.32
+uv run --no-project python scripts/bump_version.py 0.1.35
 uv run --locked python scripts/bump_version.py --check
 uv run --locked pytest -q
 uv build
 ```
 
-The first command accepts increasing `X.Y.Z` versions and updates
-`package.xml` and the release/package versions in `server.json`; repeating the same version leaves matching files unchanged. Replace
-`0.1.32` with the next release number. There are no version literals to update in
+The first command checks both manifests and `server.json` before updating
+their release fields. It accepts increasing `X.Y.Z` versions. Repeating the
+current version leaves matching files unchanged. If a write fails, the script
+attempts to restore earlier files and identifies any that need manual recovery.
+The `--check` command also verifies the installed package version.
+There are no version literals to update in
 `pyproject.toml`, Python modules, or `uv.lock`. uv tracks `package.xml` as a cache
 input, so the next `uv run` or `uv sync` refreshes the installed metadata.
 
