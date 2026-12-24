@@ -56,6 +56,21 @@ jobs:
         with:
           python-version: "3.12"
           enable-cache: true
+      - name: Check the documented Windows addon install and update
+        shell: pwsh
+        env:
+          APPDATA: ${{ runner.temp }}\FreeCAD test profile
+        run: |
+          $mod = "$env:APPDATA\FreeCAD\v1-1\Mod"
+          $addon = Join-Path $mod 'FreeCADMCP'
+          $expected = (Get-FileHash -LiteralPath 'addon\FreeCADMCP\InitGui.py').Hash
+          foreach ($action in 'install', 'update') {
+            if ($action -eq 'update') { Set-Content -LiteralPath "$addon\InitGui.py" -Value '# old copy' }
+            New-Item -ItemType Directory -Force -Path $addon -ErrorAction Stop | Out-Null
+            Copy-Item -Path '.\addon\FreeCADMCP\*' -Destination $addon -Recurse -Force -ErrorAction Stop
+            if ((Get-FileHash -LiteralPath "$addon\InitGui.py").Hash -ne $expected) { throw "Failed to $action the addon" }
+            if (-not (Test-Path -LiteralPath "$addon\rpc_server\rpc_server.py" -PathType Leaf)) { throw 'Missing RPC module' }
+          }
       - name: Download verified FreeCAD 1.1.4
         shell: pwsh
         run: |
