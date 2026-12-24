@@ -7,6 +7,8 @@ import time
 import types
 from typing import Iterator
 
+from pytest import MonkeyPatch
+
 
 ADDON_DIR = Path(__file__).resolve().parents[1] / "addon" / "FreeCADMCP"
 GUI_DISPATCH_PATH = ADDON_DIR / "rpc_server" / "gui_dispatch.py"
@@ -422,3 +424,50 @@ def test_error_text_with_a_lone_surrogate_still_returns_the_error() -> None:
         gui_dispatch._waker.join()
         assert res == "ValueError: bad \udcff"
         assert logged and "bad \\udcff" in logged[0]
+
+
+def test_stale_mouse_warning_stays_silent_when_no_task_is_queued() -> None:
+    with load_gui_dispatch() as gui_dispatch:
+        warnings: list[str] = []
+        sys.modules["FreeCAD"].Console.PrintWarning = warnings.append
+
+        gui_dispatch._warn_stale_mouse_once()
+
+        assert warnings == []
+        assert gui_dispatch._stale_mouse_warned is False
+
+
+# Verify that a task posted after an idle timeout still runs and triggers a warning.
+def test_stale_mouse_warning_can_arm_after_an_idle_check(monkeypatch: MonkeyPatch) -> None:
+    with load_gui_dispatch() as gui_dispatch:
+        now = 0.0  # Simulated time used by GUI dispatch.
+        warnings: list[str] = []
+        ran = threading.Event()
+        gui_dispatch.FreeCAD.Console.PrintWarning = warnings.append
+        monkeypatch.setattr(gui_dispatch, "time", types.SimpleNamespace(monotonic=lambda: now))
+        monkeypatch.setattr(FakeApplication, "mouseButtons", staticmethod(lambda: 1))
+
+        gui_dispatch.process_gui_tasks()
+        now += gui_dispatch.MOUSE_DEFER_MAX_S
+        gui_dispatch.process_gui_tasks()
+        assert warnings == []
+
+        gui_dispatch.post_to_gui(ran.set)
+        gui_dispatch.process_gui_tasks()
+
+        assert ran.is_set()
+        assert len(warnings) == 1
+        assert "stale Qt input state" in warnings[0]
+
+
+def test_stale_mouse_warning_fires_once_while_a_task_is_queued() -> None:
+    with load_gui_dispatch() as gui_dispatch:
+        warnings: list[str] = []
+        sys.modules["FreeCAD"].Console.PrintWarning = warnings.append
+        gui_dispatch._rpc_request_queue.put(lambda: None)
+
+        gui_dispatch._warn_stale_mouse_once()
+        gui_dispatch._warn_stale_mouse_once()
+
+        assert len(warnings) == 1
+        assert "stale Qt input state" in warnings[0]
