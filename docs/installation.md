@@ -10,6 +10,9 @@ FreeCAD with its bundled Python (which can be Python 3.11); the external MCP
 server runs with Python 3.12 or later, supplied by `uv` or a separate installation.
 Do not install the `freecad-mcp` package into FreeCAD's bundled Python.
 
+On Windows, you can [install uv and uvx with WinGet](https://docs.astral.sh/uv/getting-started/installation/)
+using `winget install --id=astral-sh.uv -e`.
+
 ## Install the addon
 
 ```bash
@@ -58,6 +61,24 @@ and inspect addon import errors.
 ### Copy commands
 
 Run the commands for your installation from the cloned repository.
+
+**Windows, FreeCAD 1.1 (PowerShell)**
+
+Close FreeCAD before updating. Create the destination folder first so that
+the same commands work for a fresh installation and an update.
+
+```powershell
+$mod = "$env:APPDATA\FreeCAD\v1-1\Mod"
+$addon = Join-Path $mod 'FreeCADMCP'
+New-Item -ItemType Directory -Force -Path $addon -ErrorAction Stop | Out-Null
+Copy-Item -Path '.\addon\FreeCADMCP\*' -Destination $addon -Recurse -Force -ErrorAction Stop
+Test-Path -LiteralPath "$addon\InitGui.py" -PathType Leaf
+```
+
+The last command should return `True`. If `Mod` itself is missing,
+`Copy-Item -Recurse addon\FreeCADMCP $mod` can put the files directly
+under `Mod` and leave FreeCAD unable to find the workbench. For older
+unversioned installations, use `$mod = "$env:APPDATA\FreeCAD\Mod"`.
 
 Ubuntu:
 
