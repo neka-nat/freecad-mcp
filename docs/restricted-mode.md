@@ -10,7 +10,7 @@ operations. It is enforced by the FreeCAD addon as well as the MCP server.
 
 Update both the MCP server and `addon/FreeCADMCP` to a version supporting RPC
 protocol 6 or later. Stop the RPC listener before changing its configuration.
-Spatial comments require protocol 7 and are available only in trusted mode.
+Spatial comments require protocol 7 or later and are available only in trusted mode.
 
 In FreeCAD's user application data directory (shown by
 `FreeCAD.getUserAppDataDir()` in its Python console), edit
@@ -58,7 +58,7 @@ tool even when the addon is restricted.
 | Read objects and views | Only documents in scope; screenshots require the displayed document to be in scope |
 | RPC/task status | Health plus late mutation results belonging to this listener |
 | Python, including async and headless | Disabled and hidden from MCP discovery |
-| FEM, parts library, reload | Disabled and hidden from MCP discovery |
+| FEM, parts library, reload, spatial comments | Disabled and hidden from MCP discovery |
 
 Dimensions and angles must be finite numbers with absolute value at most
 1,000,000; dimensions cannot be negative. Unit-expression strings, arbitrary

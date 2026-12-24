@@ -76,7 +76,7 @@ default.
 | [Tools](docs/tools.md) | Available tools, screenshots, FEM analysis |
 | [Code execution](docs/execution.md) | GUI execution, background jobs, headless scripts, timeout troubleshooting |
 | [Demos and examples](docs/examples.md) | Design demos, FEM example, ADK and LangChain integrations |
-| [Agent skill](skills/freecad-mcp/SKILL.md) | Best-practices skill that teaches an agent how to model well with these tools |
+| [Agent skill](skills/freecad-mcp/SKILL.md) | Modelling, verification, saving and error recovery |
 
 ## Contributors
 

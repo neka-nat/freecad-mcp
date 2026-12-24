@@ -95,9 +95,23 @@ everything the script printed, and the GUI keeps its documents.
 
 The script must import the modules it needs and open and save documents itself
 (`FreeCAD.openDocument`, `doc.save()`, `doc.saveAs()`, or `Shape.exportBrep` for
-shape export). After saving an `.FCStd` file that is open in the GUI, use
-`reload_document(doc_name)` to refresh the GUI copy. Get the document name with
-`list_documents`.
+shape export). Before starting, preserve any edits in the GUI. Prefer writing
+the result to a new path so you can compare both versions.
+
+If the script updates an open `.FCStd` file, confirm the GUI copy is still
+clean. Use its name from `list_documents` with `reload_document(doc_name)`.
+FreeCAD can assign a different name on reopen. Use the name in the reply.
+
+The addon checks the target document immediately before closing it. Unsaved
+changes, an active edit or a pending transaction return `DOCUMENT_MODIFIED`.
+If FreeCAD cannot verify the state, the call returns `DOCUMENT_STATE_UNKNOWN`.
+Both leave the document open. A script's `doc.save()` can leave the GUI's
+modified flag set. Review the GUI copy and the external file before retrying.
+Save edits to a separate file if needed. Saving over the original at this
+point can overwrite the external changes.
+
+Guarded reloads require RPC protocol 8 or later. If the server reports
+`UNSUPPORTED_SAFE_RELOAD`, update the addon and restart FreeCAD.
 
 The executable runs on the machine hosting the MCP server; `--host` only selects
 the GUI RPC host. Use file paths accessible on the MCP server machine. The
