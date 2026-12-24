@@ -175,7 +175,19 @@ class FreeCADConnection:
         return self._call("delete_object", doc_name, obj_name)
 
     def reload_document(self, doc_name: str) -> dict[str, Any]:
-        return self._call("reload_document", doc_name)
+        # Never retry via the old method: a pre-protocol-8 addon can silently
+        # discard unsaved edits, even if a previous listener was compatible.
+        try:
+            return self._call("reload_document_if_clean", doc_name)
+        except xmlrpc.client.Fault as exc:
+            if not is_missing_method_fault(exc):
+                raise
+            return {
+                "success": False, "mutation_outcome": "not_started",
+                "code": "UNSUPPORTED_SAFE_RELOAD",
+                "error": "Update the FreeCAD addon and restart FreeCAD before reloading. "
+                         "This addon cannot check for unsaved GUI changes.",
+            }
 
     def insert_part_from_library(self, relative_path: str) -> dict[str, Any]:
         return self._call("insert_part_from_library", relative_path)

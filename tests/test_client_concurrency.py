@@ -42,6 +42,7 @@ def test_operations_do_not_share_a_blocked_create_connection(
 ) -> None:
     entered, release = threading.Event(), threading.Event()
     received: list[tuple[str, tuple[Any, ...]]] = []
+    wire_name = "reload_document_if_clean" if method == "reload_document" else method
 
     class Interface:
         def _dispatch(self, name: str, params: tuple[Any, ...]) -> dict[str, Any]:
@@ -58,7 +59,7 @@ def test_operations_do_not_share_a_blocked_create_connection(
             try:
                 assert entered.wait(2)
                 result = getattr(connection, method)(*args)
-                assert result == {"method": method, "args": list(args)}
+                assert result == {"method": wire_name, "args": list(args)}
                 assert not first.done()
             finally:
                 release.set()
@@ -66,7 +67,7 @@ def test_operations_do_not_share_a_blocked_create_connection(
             assert first.result(timeout=2) == {
                 "method": "create_object", "args": ["Doc", {"Name": "Plate"}],
             }
-    assert received == [("create_object", ("Doc", {"Name": "Plate"})), (method, args)]
+    assert received == [("create_object", ("Doc", {"Name": "Plate"})), (wire_name, args)]
 
 
 def test_registered_tools_create_both_objects_and_preserve_nested_properties(

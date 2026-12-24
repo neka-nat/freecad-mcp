@@ -49,6 +49,26 @@ def test_protocol_six_addon_gets_spatial_comment_update_notice() -> None:
     assert warning and "Update the addon" in warning
 
 
+def test_reload_never_falls_back_to_unguarded_addon() -> None:
+    calls: list[str] = []
+
+    class LegacyReload:
+        def reload_document(self, name: str) -> dict[str, bool]:
+            calls.append(name)
+            return {"success": True}
+
+    assert PROTOCOL_VERSION >= 8
+    warning = addon_version_warning(matching_status(protocol_version=7))
+    assert warning and "Update the addon" in warning
+    with running_server(LegacyReload()) as (host, port):
+        reply = FreeCADConnection(host, port, timeout=2).reload_document("Doc")
+    assert reply["success"] is False
+    assert reply["code"] == "UNSUPPORTED_SAFE_RELOAD"
+    assert reply["mutation_outcome"] == "not_started"
+    assert "Update the FreeCAD addon" in reply["error"]
+    assert not calls
+
+
 class OldestAddon:
     """Predates get_rpc_status entirely."""
 

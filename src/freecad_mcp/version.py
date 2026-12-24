@@ -11,8 +11,8 @@ from importlib.metadata import PackageNotFoundError, version
 from typing import Any
 
 # Must match PROTOCOL_VERSION in addon/FreeCADMCP/rpc_server/version.py.
-# Protocol 7 adds trusted-mode spatial comments.
-PROTOCOL_VERSION = 7
+# Protocol 8 requires guarded reloads for externally updated documents.
+PROTOCOL_VERSION = 8
 
 try:
     __version__ = version("freecad-mcp")

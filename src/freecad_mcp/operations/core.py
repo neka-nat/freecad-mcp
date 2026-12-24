@@ -201,7 +201,10 @@ def format_headless_result(res: dict) -> str:
     if res.get("output"):
         text += "\nOutput:\n" + str(res["output"]).rstrip()
     if res.get("success"):
-        text += "\nIf the script saved a document that is open in the GUI, call reload_document to see the result."
+        text += (
+            "\nIf the script updated an open file, use reload_document only when the GUI "
+            "has no unsaved edits. Otherwise preserve those edits separately and review both copies."
+        )
     return text
 
 

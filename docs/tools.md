@@ -8,7 +8,7 @@
 | --- | --- |
 | `create_document` | Create a new FreeCAD document. |
 | `list_documents` | List open documents. |
-| `reload_document` | Close and reopen a saved document to pick up external file changes, such as results from a headless script. |
+| `reload_document` | [Reopen a clean document](execution.md#headless-execution) after external changes. Unsaved edits block the reload. Requires RPC protocol 8 or later. |
 | `create_object` | Create an object in a document. |
 | `edit_object` | Edit an object's properties. |
 | `delete_object` | Delete an object from a document. |
@@ -67,7 +67,7 @@ Supported views are `Isometric`, `Front`, `Top`,
 
 ## Spatial feedback comments
 
-Use matching versions of the server and addon with RPC protocol 7. The five
+Use matching versions of the server and addon with RPC protocol 7 or later. The five
 comment tools are available in trusted mode. [Restricted mode](restricted-mode.md)
 disables them on both sides.
 
