@@ -43,7 +43,7 @@ pattern = '<version>(?P<version>[^<]+)</version>'
 cache-keys = [{ file = "pyproject.toml" }, { file = "addon/FreeCADMCP/package.xml" }]
 
 [tool.hatch.build.targets.sdist]
-exclude = ["assets", "results"]
+exclude = ["assets", "results", ".claude"]
 
 [build-system]
 requires = ["hatchling"]
