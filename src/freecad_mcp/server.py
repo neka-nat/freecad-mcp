@@ -624,8 +624,9 @@ def execute_code_headless(ctx: Context, code: str, timeout: PositiveTimeout = 60
     yourself, open documents from disk (FreeCAD.openDocument(path)), save
     results with doc.save()/saveAs() or Shape.exportBrep(). Nothing from the
     execute_code namespace is available. Print progress to stdout; it is
-    returned when the process ends. After the script saved a .FCStd that is
-    open in the GUI, call reload_document(doc_name) to show the result.
+    returned when the process ends. Preserve GUI edits before starting and
+    prefer a separate output file. If the script updates an open file, use
+    reload_document(doc_name) only when the GUI copy has no unsaved edits.
 
     Args:
         code: Complete Python script for freecadcmd.
@@ -847,14 +848,12 @@ def get_parts_list(ctx: Context) -> list[TextContent]:
 
 @tool
 def reload_document(ctx: Context, doc_name: str) -> list[TextContent]:
-    """Close and re-open a document to pick up external file changes.
+    """Reopen a clean document after an external change to its .FCStd file.
 
-    Use this AFTER the document's .FCStd file has been modified by
-    something outside of FreeCAD's GUI process — for example, a
-    headless `freecadcmd` script that edited and saved the file. The
-    open GUI document is otherwise unaware of on-disk changes; this
-    tool closes the stale in-memory copy and reopens the file from
-    disk so the GUI shows current geometry.
+    Requires an addon with guarded reload support (protocol 8 or later).
+    Unsaved changes, active edits, or an unknown GUI state block the reload.
+    Preserve GUI edits in a separate file to avoid overwriting external work.
+    Check both copies before retrying.
 
     Args:
         doc_name: The name of the open document to reload. Must match

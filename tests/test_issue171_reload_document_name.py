@@ -9,11 +9,16 @@ call reported success and every follow-up call using that name failed with
 
 from __future__ import annotations
 
+import json
 import types
 from pathlib import Path
 
 import pytest
 
+from freecad_mcp.freecad_client import FreeCADConnection
+from freecad_mcp.operations import reload_document_operation
+from freecad_mcp.responses import ErrorResponse
+from test_rpc_concurrency import running_server
 from test_rpc_handlers import rpc_module  # noqa: F401  (fixture)
 
 
@@ -26,6 +31,9 @@ def reloadable(
     file_path = tmp_path / "handle-concept-3d.FCStd"
     file_path.write_bytes(b"")
     document.FileName = str(file_path)
+    document.HasPendingTransaction = False
+    gui_document = types.SimpleNamespace(Modified=False, getInEdit=lambda: None)
+    rpc_module.FreeCADGui.getDocument = {"Doc": gui_document}.__getitem__
     return document, file_path
 
 
@@ -114,3 +122,68 @@ def test_reload_missing_file_does_not_close_the_document(
     assert result["success"] is False
     assert "not found" in result["error"]
     assert closed == []
+
+
+@pytest.mark.parametrize("method", ["reload_document", "reload_document_if_clean"])
+@pytest.mark.parametrize(
+    "state", ["modified", "editing", "pending", "missing", "unknown", "unavailable"],
+)
+def test_reload_keeps_modified_or_unverifiable_document_open(
+    rpc_module: types.ModuleType, reloadable: tuple[types.SimpleNamespace, Path],
+    method: str, state: str,
+) -> None:
+    doc, _ = reloadable
+    doc.isSaved = lambda: True
+    doc.isTouched = lambda: False
+    gui_doc = rpc_module.FreeCADGui.getDocument("Doc")
+    # A clean active window is not evidence about the requested document.
+    rpc_module.FreeCADGui.activeDocument = lambda: types.SimpleNamespace(Modified=False)
+    if state == "modified":
+        gui_doc.Modified = True
+    elif state == "editing":
+        gui_doc.getInEdit = lambda: doc.Objects[0]
+    elif state == "pending":
+        doc.HasPendingTransaction = True
+    elif state == "missing":
+        del gui_doc.Modified
+    elif state == "unknown":
+        gui_doc.Modified = None
+    else:
+        rpc_module.FreeCADGui.getDocument = {}.__getitem__
+    calls: list[str] = []
+    rpc_module.FreeCAD.closeDocument = calls.append
+    rpc_module.FreeCAD.openDocument = calls.append
+
+    reply = getattr(rpc_module.FreeCADRPC(), method)("Doc")
+
+    assert reply["success"] is False
+    assert reply["mutation_outcome"] == "not_started"
+    assert reply["code"] == (
+        "DOCUMENT_MODIFIED" if state in ("modified", "editing", "pending")
+        else "DOCUMENT_STATE_UNKNOWN"
+    )
+    assert "remains open" in reply["error"]
+    assert not calls
+    assert rpc_module.FreeCAD.getDocument("Doc") is doc
+
+
+def test_guarded_reload_error_reaches_mcp_and_clean_retry_succeeds(
+    rpc_module: types.ModuleType, reloadable: tuple[types.SimpleNamespace, Path],
+) -> None:
+    doc, _ = reloadable
+    doc.Name = "Doc"
+    closed: list[str] = []
+    rpc_module.FreeCAD.closeDocument = closed.append
+    gui_doc = rpc_module.FreeCADGui.getDocument("Doc")
+    gui_doc.Modified = True
+    with running_server(rpc_module.FreeCADRPC()) as (host, port):
+        client = FreeCADConnection(host, port, timeout=3)
+        blocked = reload_document_operation(client, "Doc")
+        assert isinstance(blocked, ErrorResponse)
+        details = json.loads(blocked[1].text)
+        assert details["code"] == "DOCUMENT_MODIFIED"
+        assert details["mutation_outcome"] == "not_started"
+        assert not closed
+        gui_doc.Modified = False
+        assert client.reload_document("Doc") == {"success": True, "document_name": "Doc"}
+        assert closed == ["Doc"]

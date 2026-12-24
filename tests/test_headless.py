@@ -25,6 +25,7 @@ def test_success_returns_output() -> None:
     assert res["output"] == "built\n  (50 %)"  # preserve script output
     text = format_headless_result(res)
     assert text.startswith("Headless FreeCAD script finished") and "reload_document" in text
+    assert "no unsaved edits" in text
 
 
 def test_exception_reports_exit_code_and_traceback() -> None:

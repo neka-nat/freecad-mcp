@@ -20,5 +20,5 @@ __version__ = _read_version()
 # Bump when the RPC contract changes in a way the MCP server must know about:
 # a method or parameter is added or removed, or a response shape changes.
 # Must match PROTOCOL_VERSION in src/freecad_mcp/version.py.
-# Protocol 7 adds trusted-mode spatial comments.
-PROTOCOL_VERSION = 7
+# Protocol 8 requires guarded reloads for externally updated documents.
+PROTOCOL_VERSION = 8

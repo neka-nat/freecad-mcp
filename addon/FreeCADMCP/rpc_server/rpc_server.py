@@ -325,12 +325,7 @@ class FreeCADRPC:
 
 
     def reload_document(self, doc_name: str) -> dict[str, Any]:
-        """Close and re-open a document by name to pick up external file
-        changes (e.g. edits made by another process such as `freecadcmd`
-        running headlessly). Returns success once the new document is
-        loaded from disk, with the name FreeCAD gave it: reopening uses the
-        file stem, so it can differ from the requested name.
-        """
+        """Reopen a clean document and report the name assigned by FreeCAD."""
         self._require_method("reload_document")
         res = self._dispatch_gui(
             lambda: self._reload_document_gui(doc_name),
@@ -339,6 +334,10 @@ class FreeCADRPC:
         if isinstance(res, dict) and res.get("success"):
             return res
         return _err(res)
+
+    def reload_document_if_clean(self, doc_name: str) -> dict[str, Any]:
+        """Give new clients a wire method that older, unguarded addons lack."""
+        return self.reload_document(doc_name)
 
     def create_spatial_comment(
         self, doc_name: str, comment_data: dict[str, Any]
@@ -877,7 +876,7 @@ class FreeCADRPC:
             return str(e)
 
 
-    def _reload_document_gui(self, doc_name: str) -> dict[str, Any] | str:
+    def _reload_document_gui(self, doc_name: str) -> dict[str, Any]:
         if doc_name not in FreeCAD.listDocuments():
             return {"success": False, "mutation_outcome": "not_started", "error": f"Document '{doc_name}' is not loaded."}
         doc = FreeCAD.getDocument(doc_name)
@@ -886,8 +885,33 @@ class FreeCADRPC:
             return {"success": False, "mutation_outcome": "not_started", "error": (
                 f"Document '{doc_name}' has no file on disk "
                 "(unsaved scratch document); nothing to reload from.")}
-        if not os.path.exists(file_path):
+        if not os.path.isfile(file_path):
             return {"success": False, "mutation_outcome": "not_started", "error": f"File for '{doc_name}' not found at {file_path!r}."}
+        # Check the target on the GUI thread immediately before closing it.
+        # isSaved() can stay true and isTouched() clears on recompute, even
+        # when the GUI still holds edits that have never been written to disk.
+        try:
+            gui_doc = FreeCADGui.getDocument(doc_name)
+            modified = gui_doc.Modified
+            pending = doc.HasPendingTransaction
+            editing = gui_doc.getInEdit() is not None
+            if not isinstance(modified, bool) or not isinstance(pending, bool):
+                raise ValueError("Missing document state")
+        except Exception:
+            return {
+                "success": False, "mutation_outcome": "not_started",
+                "code": "DOCUMENT_STATE_UNKNOWN",
+                "error": f"Cannot verify that '{doc_name}' has no unsaved edits. "
+                         "The document remains open. Review it in FreeCAD before reloading.",
+            }
+        if modified or editing or pending:
+            return {
+                "success": False, "mutation_outcome": "not_started",
+                "code": "DOCUMENT_MODIFIED",
+                "error": f"'{doc_name}' has unsaved changes or an edit in progress. "
+                         "The document remains open. Preserve your edits in a separate file "
+                         "before reconciling them with external changes.",
+            }
         # Close, then reopen from the same file. FreeCAD names the reopened
         # document after the file stem, not after the name it had before
         # ("HandleConcept3D" saved as handle-concept-3d.FCStd comes back as
