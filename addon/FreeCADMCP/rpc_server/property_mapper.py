@@ -110,6 +110,9 @@ def set_object_property(
                     else:
                         pos = {}
                     rot = val.get("Rotation", {})
+                    # z is the default axis only when no axis is given: a component
+                    # left out of a given axis is 0, as in every other vector.
+                    axis = rot.get("Axis") or {"z": 1}
                     placement = FreeCAD.Placement(
                         FreeCAD.Vector(
                             pos.get("x", 0),
@@ -118,9 +121,9 @@ def set_object_property(
                         ),
                         FreeCAD.Rotation(
                             FreeCAD.Vector(
-                                rot.get("Axis", {}).get("x", 0),
-                                rot.get("Axis", {}).get("y", 0),
-                                rot.get("Axis", {}).get("z", 1),
+                                axis.get("x", 0),
+                                axis.get("y", 0),
+                                axis.get("z", 0),
                             ),
                             rot.get("Angle", 0),
                         ),
