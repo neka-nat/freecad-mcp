@@ -33,7 +33,7 @@ def test_native_headless_through_an_open_stdio_session() -> None:
                         "code": "import FreeCAD, Part; print('VOLUME', Part.makeCylinder(5, 10).Volume)",
                         "timeout": 30,
                     })
-                    assert not reply.isError, reply
+                    assert not reply.model_dump(by_alias=True)["isError"], reply
                     assert "785.398" in str(reply), reply
     asyncio.run(exercise())
 

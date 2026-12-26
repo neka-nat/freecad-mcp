@@ -8,7 +8,13 @@ spec = importlib.util.spec_from_file_location(
     "native_script_transaction", str(Path(ADDON_PATH) / "rpc_server/script_transaction.py"))
 module = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(module)
-for case in ("ordinary", "initial_undo_off", "commit_then_untracked", "undo_off_then_on"):
+cases = ["ordinary", "commit_then_untracked"]
+probe = App.newDocument("UndoProbe")
+probe.UndoMode = 0
+if not probe.UndoMode:  # FreeCAD 26.3 keeps undo on
+    cases += ["initial_undo_off", "undo_off_then_on"]
+App.closeDocument(probe.Name)
+for case in cases:
     doc = App.newDocument("RollbackNative")
     try:
         doc.UndoMode = 0 if case == "initial_undo_off" else 1
