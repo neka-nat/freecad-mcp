@@ -33,6 +33,7 @@ try:
 
     for undo_mode in (0, 1):
         doc.UndoMode = undo_mode
+        undo_mode = doc.UndoMode  # FreeCAD 26.3 keeps undo on
         before = box.Length.Value
         reply = edit_object_gui(doc.Name, Object(box.Name, properties={"Length": 42, "Width": "invalid"}))
         assert not reply["success"] and "rolled back" in reply["error"], reply
@@ -47,6 +48,7 @@ try:
     try:
         for undo_mode in (0, 1):
             doc.UndoMode = undo_mode
+            undo_mode = doc.UndoMode
             box.Length = 10
             doc.recompute()
             before = {item.Name for item in doc.Objects}
