@@ -37,6 +37,8 @@ def mapper(monkeypatch: pytest.MonkeyPatch) -> Any:
         ({"Axis": {"x": 1, "y": 0, "z": 0}, "Angle": 90}, (1, 0, 0)),
         ({"Axis": {"z": -1}, "Angle": 90}, (0, 0, -1)),
         ({"Axis": {}, "Angle": 90}, (0, 0, 1)),
+        ({"Axis": {"x": 0}, "Angle": 90}, (0, 0, 1)),
+        ({"Axis": {"x": 0, "y": 0, "z": 0}, "Angle": 90}, (0, 0, 1)),
         ({"Angle": 90}, (0, 0, 1)),
     ],
 )
