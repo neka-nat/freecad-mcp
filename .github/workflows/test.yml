@@ -22,8 +22,27 @@ jobs:
       - run: uv run --locked python -m compileall src addon
       - run: uv run --locked python scripts/bump_version.py --check
       - run: uv run --locked pytest -q
+      - name: Create packaging regression fixture
+        run: |
+          mkdir -p .claude
+          test ! -e .claude/settings.local.json
+          printf '{}\n' > .claude/settings.local.json
       # uv builds the wheel from the sdist, checking the version source is shipped.
       - run: uv build
+      - name: Check source distribution excludes local settings
+        run: |
+          uv run --no-project python - <<'PY'
+          from pathlib import Path, PurePosixPath
+          import tarfile
+
+          archives = sorted(Path("dist").glob("*.tar.gz"))
+          if not archives:
+              raise SystemExit("No sdist built")
+          for path in archives:
+              with tarfile.open(path, "r:gz") as archive:
+                  if any(".claude" in PurePosixPath(member.name).parts for member in archive):
+                      raise SystemExit(f"{path.name}: unexpected .claude member")
+          PY
       - name: Check installed wheel
         run: |
           uv run --isolated --no-project --with dist/*.whl python scripts/bump_version.py --check
