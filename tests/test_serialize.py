@@ -2,6 +2,7 @@ import importlib.util
 import sys
 import types
 import unittest
+import xmlrpc.client
 from pathlib import Path
 
 
@@ -85,6 +86,36 @@ class SerializeValueTests(unittest.TestCase):
         result = serialize.serialize_object(obj)
 
         self.assertEqual(result["Properties"]["Length"], "20 mm")
+
+    def test_object_properties_preserve_wide_integers_in_xmlrpc_reply(self) -> None:
+        serialize = load_serialize_module(make_freecad_module())
+        obj = types.SimpleNamespace(
+            Name="TestBox",
+            Label="TestBox",
+            TypeId="Part::Box",
+            PropertiesList=["Large", "Nested", "Enabled"],
+            Large=2**40,
+            Nested=[-(2**31) - 1, 2**31, {"minimum": -(2**31), "maximum": 2**31 - 1}],
+            Enabled=True,
+        )
+
+        result = serialize.serialize_object(obj)
+        reply = xmlrpc.client.dumps((result,), methodresponse=True, allow_none=True)
+        values, _ = xmlrpc.client.loads(reply)
+
+        self.assertEqual(
+            values[0]["Properties"],
+            {
+                "Large": "1099511627776",
+                "Nested": [
+                    "-2147483649",
+                    "2147483648",
+                    {"minimum": -(2**31), "maximum": 2**31 - 1},
+                ],
+                "Enabled": True,
+            },
+        )
+        self.assertIs(values[0]["Properties"]["Enabled"], True)
 
     def test_color_values_serialize_when_color_type_exists(self) -> None:
         class FakeColor:

@@ -140,6 +140,8 @@ comparison. For long analyses, configure the client to allow the
 Rotation angles in property input and output are in degrees (protocol 2).
 Dictionaries and null values retain their JSON types. Object links use internal
 object names; subelement links use `[object_name, [subelement, ...]]`.
+Object query results preserve integers outside XML-RPC's signed 32-bit range
+as exact decimal strings; in-range integers remain numbers.
 
 Missing documents and objects are errors, not empty query results. Failed edits
 roll back their transaction, including when undo was initially disabled. A failed
