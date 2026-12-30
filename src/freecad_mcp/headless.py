@@ -31,7 +31,12 @@ def _windows_install_candidates() -> list[str]:
         for root in roots if root
         for exe in Path(root).glob("FreeCAD*/bin/freecadcmd.exe")
     ]
-    return sorted(found, key=lambda p: [int(n) for n in re.findall(r"\d+", p)], reverse=True)
+    # Digits from the install folder only: "Program Files (x86)" has its own.
+    return sorted(
+        found,
+        key=lambda p: [int(n) for n in re.findall(r"\d+", Path(p).parent.parent.name)],
+        reverse=True,
+    )
 
 
 def detect_freecadcmd() -> list[str] | None:
