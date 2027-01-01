@@ -10,6 +10,7 @@ from .version import addon_version_warning, is_missing_method_fault
 
 
 logger = logging.getLogger("FreeCADMCPserver")
+DEFAULT_RPC_PORT = 9875
 
 
 class _TimeoutTransport(xmlrpc.client.Transport):
@@ -65,7 +66,7 @@ class FreeCADConnection:
     def __init__(
         self,
         host: str = "localhost",
-        port: int = 9875,
+        port: int = DEFAULT_RPC_PORT,
         timeout: float = 150,
         token: str | None = None,
         restricted_mode: bool = False,

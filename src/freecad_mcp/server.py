@@ -17,7 +17,7 @@ except ImportError:
     from mcp.server.mcpserver import MCPServer as FastMCP
 from mcp.types import CallToolResult, ImageContent, TextContent
 
-from .freecad_client import FreeCADConnection
+from .freecad_client import DEFAULT_RPC_PORT, FreeCADConnection
 from .http_transport import (
     DEFAULT_LISTEN_HOST,
     DEFAULT_LISTEN_PORT,
@@ -235,9 +235,9 @@ def _check_freecad_connection(current: ServerState) -> FreeCADConnection:
     """Check the connection without holding the reply/state lock during I/O."""
     with current.lock:
         connection = current.freecad_connection
-        host, token = current.rpc_host, current.auth_token
+        host, port, token = current.rpc_host, current.rpc_port, current.auth_token
     if connection is None:
-        connection = FreeCADConnection(host=host, port=9875, token=token)
+        connection = FreeCADConnection(host=host, port=port, token=token)
         connection.restricted_mode = current.restricted_mode
         try:
             # ping() raises, rather than returning False, when nothing listens.
@@ -1089,6 +1089,18 @@ def _validate_host(value: str) -> str:
     )
 
 
+def _validate_rpc_port(value: str) -> int:
+    import argparse
+
+    try:
+        port = int(value)
+    except ValueError:
+        raise argparse.ArgumentTypeError("RPC port must be an integer from 1 to 65535") from None
+    if not 1 <= port <= 65535:
+        raise argparse.ArgumentTypeError("RPC port must be an integer from 1 to 65535")
+    return port
+
+
 def main() -> None:
     """Run the MCP server"""
     import argparse
@@ -1099,6 +1111,7 @@ def main() -> None:
     parser.add_argument("--restricted", action="store_true", help="Disable Python/headless/FEM and require an owner-configured restricted FreeCAD addon")
     parser.add_argument("--only-text-feedback", action="store_true", help="Only return text feedback")
     parser.add_argument("--host", type=_validate_host, default="localhost", help="Host address of the FreeCAD RPC server to connect to (default: localhost)")
+    parser.add_argument("--rpc-port", type=_validate_rpc_port, default=DEFAULT_RPC_PORT, help=f"Port of the FreeCAD RPC server to connect to (default: {DEFAULT_RPC_PORT})")
     parser.add_argument(
         "--auth-token",
         default=None,
@@ -1170,11 +1183,12 @@ def main() -> None:
             parser.error(str(e))
     state.only_text_feedback = args.only_text_feedback
     state.rpc_host = args.host
+    state.rpc_port = args.rpc_port
     state.auth_token = args.auth_token or os.environ.get("FREECAD_MCP_TOKEN") or None
     from .headless import parse_command
     state.freecadcmd = parse_command(args.freecadcmd)
     logger.info(f"Only text feedback: {state.only_text_feedback}")
-    logger.info(f"Connecting to FreeCAD RPC server at: {state.rpc_host}")
+    logger.info(f"Connecting to FreeCAD RPC server at: {state.rpc_host}:{state.rpc_port}")
     if state.auth_token:
         logger.info("Auth token configured for RPC connection")
     if args.transport == "stdio":

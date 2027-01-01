@@ -949,7 +949,18 @@ class FreeCADRPC:
         return save_active_screenshot(save_path, view_name, width, height, focus_object)
 
 
-def start_rpc_server(port: int = 9875) -> str:
+def _configured_rpc_port() -> int:
+    value = os.environ.get("FREECAD_MCP_RPC_PORT", "9875")
+    try:
+        port = int(value)
+    except ValueError:
+        raise ValueError("FREECAD_MCP_RPC_PORT must be an integer from 1 to 65535") from None
+    if not 1 <= port <= 65535:
+        raise ValueError("FREECAD_MCP_RPC_PORT must be an integer from 1 to 65535")
+    return port
+
+
+def start_rpc_server(port: int | None = None) -> str:
     global rpc_server_thread, rpc_server_instance, _listener_state, _server_id, _applied_settings
 
     if rpc_server_instance:
@@ -968,6 +979,9 @@ def start_rpc_server(port: int = 9875) -> str:
 
     if _scripts.snapshot()["state"] == "busy" or get_dispatch_status()["state"] in {"busy", "stuck"}:
         return "RPC Server cannot restart while an operation is still running; wait for completion."
+
+    if port is None:
+        port = _configured_rpc_port()
 
     settings = load_settings()
     remote_enabled = settings.get("remote_enabled", False)

@@ -1,7 +1,7 @@
 from dataclasses import dataclass, field
 import threading
 
-from .freecad_client import FreeCADConnection
+from .freecad_client import DEFAULT_RPC_PORT, FreeCADConnection
 
 
 @dataclass
@@ -9,6 +9,7 @@ class ServerState:
     only_text_feedback: bool = False
     restricted_mode: bool = False
     rpc_host: str = "localhost"
+    rpc_port: int = DEFAULT_RPC_PORT
     auth_token: str | None = None
     freecad_connection: FreeCADConnection | None = None
     freecadcmd: list[str] | None = None  # headless FreeCAD command; None = auto-detect

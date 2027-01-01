@@ -18,6 +18,49 @@ On the next FreeCAD launch, the RPC server starts automatically once the
 application finishes loading. Uncheck **Auto-Start Server** in the same menu to
 disable it.
 
+## Multiple FreeCAD instances and RPC ports
+
+The addon listens on TCP port 9875 by default. To control multiple independent
+FreeCAD processes on the same machine, launch each with a different
+`FREECAD_MCP_RPC_PORT` environment variable (an integer from 1 to 65535).
+The variable must be set in the **FreeCAD process**, not only in the MCP client.
+It applies to both manual and automatic RPC server startup.
+
+For example, on macOS, launch a separate FreeCAD process from a terminal
+(the path may vary with your installation):
+
+```bash
+FREECAD_MCP_RPC_PORT=9876 /Applications/FreeCAD.app/Contents/MacOS/FreeCAD
+```
+
+Use matching addon and MCP server versions that support RPC port configuration.
+When testing this feature from source, run the patched MCP CLI rather than an
+older published package. Start the RPC server in each instance and pair each
+listener with a separate MCP server entry using the matching `--rpc-port`:
+
+```json
+{
+  "mcpServers": {
+    "freecad_a": {
+      "command": "uvx",
+      "args": ["freecad-mcp", "--rpc-port", "9875"]
+    },
+    "freecad_b": {
+      "command": "uvx",
+      "args": ["freecad-mcp", "--rpc-port", "9876"]
+    }
+  }
+}
+```
+
+The MCP server defaults to port 9875 if `--rpc-port` is omitted. Invalid port
+values are rejected rather than silently falling back to the default.
+`--rpc-port` selects the addon connection; it is not the HTTP transport's
+`--listen-port`. Existing authentication and remote access settings still apply.
+Each MCP entry controls one FreeCAD process; select the matching entry when
+working on a project. FreeCAD preferences may still be shared across processes.
+Avoid editing the same saved document in multiple instances.
+
 ## Text feedback and screenshots
 
 Pass `--only-text-feedback` to omit optional screenshots from tool feedback and
@@ -167,7 +210,7 @@ freecad-mcp --transport sse                      # http://127.0.0.1:8000/sse
 
 `streamable-http` is preferred; `sse` is deprecated in the MCP specification.
 Use `--listen-host` and `--listen-port` to change the address. These options are
-separate from `--host`, which is the FreeCAD RPC server the MCP server connects to.
+separate from `--host` and `--rpc-port`, which select the FreeCAD RPC server the MCP server connects to.
 
 The MCP server can call `execute_code`, so exposure is guarded:
 
