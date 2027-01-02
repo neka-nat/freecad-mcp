@@ -97,6 +97,7 @@ def check_rollback(root: Path, undo_mode: int) -> None:
     doc = App.newDocument("Rollback")
     doc.saveAs(str(root / f"rollback{undo_mode}.FCStd"))
     doc.UndoMode = undo_mode
+    undo_mode = doc.UndoMode  # FreeCAD 26.3 keeps undo on
     box = doc.addObject("Part::Box", "Design")
     doc.recompute()
     sidecar = Path(comments.sidecar_path_for_doc(doc))
