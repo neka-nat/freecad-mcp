@@ -4,6 +4,7 @@ import asyncio
 import json
 import os
 from pathlib import Path
+import shutil
 import sys
 
 import anyio
@@ -11,10 +12,27 @@ import pytest
 from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
 
-from freecad_mcp.headless import run_headless
+from freecad_mcp.headless import detect_freecadcmd, run_headless
 
 COMMAND = json.loads(os.environ.get("FREECAD_TEST_COMMAND", "null"))
 pytestmark = pytest.mark.skipif(COMMAND is None, reason="set FREECAD_TEST_COMMAND to a JSON argv")
+
+
+@pytest.mark.skipif(
+    sys.platform != "win32" or not os.environ.get("FREECAD_TEST_INSTALL_ROOT"),
+    reason="requires an isolated Windows installation root",
+)
+def test_native_windows_install_discovery(monkeypatch: pytest.MonkeyPatch) -> None:
+    # Use the extracted distribution as a Windows installation outside PATH.
+    with monkeypatch.context() as patch:
+        patch.setenv("ProgramFiles", os.environ["FREECAD_TEST_INSTALL_ROOT"])
+        patch.delenv("ProgramFiles(x86)", raising=False)
+        patch.delenv("LOCALAPPDATA", raising=False)
+        patch.setattr(shutil, "which", lambda name: None)
+        command = detect_freecadcmd()
+    assert command and Path(command[0]).samefile(COMMAND[0]), command
+    reply = run_headless("import FreeCAD; print('DISCOVERY_OK')", 30, command)
+    assert reply["success"] and "DISCOVERY_OK" in reply["output"], reply
 
 
 def test_native_headless_through_an_open_stdio_session() -> None:

@@ -1107,7 +1107,12 @@ def main() -> None:
         "other users can read command-line arguments; omit if the addon has "
         "no token set)",
     )
-    parser.add_argument("--freecadcmd", default=None, help="Command that starts headless FreeCAD for execute_code_headless, e.g. 'flatpak run --command=freecadcmd org.freecad.FreeCAD' (default: auto-detect PATH, then Flatpak)")
+    parser.add_argument(
+        "--freecadcmd",
+        default=None,
+        help="Command for execute_code_headless. By default, search PATH, then standard "
+             "install directories on Windows, then the FreeCAD Flatpak.",
+    )
     parser.add_argument(
         "--transport",
         choices=["stdio", "streamable-http", "sse"],

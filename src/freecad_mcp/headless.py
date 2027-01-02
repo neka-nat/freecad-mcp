@@ -38,11 +38,40 @@ def _check_cancelled() -> None:
         raise HeadlessCancelled("Headless execution cancelled; prior file writes are not undone")
 
 
+def _windows_install_candidates() -> list[str]:
+    """Default Windows install locations, newest FreeCAD version first."""
+    roots: list[Path] = []
+    for key in ("ProgramFiles", "ProgramFiles(x86)", "LOCALAPPDATA"):
+        value = os.environ.get(key)
+        if not value or not Path(value).is_absolute():
+            continue
+        if key == "LOCALAPPDATA":
+            roots.append(Path(value) / "Programs")
+        roots.append(Path(value))
+
+    def version(folder: Path) -> tuple[int, ...]:
+        # Ignore digits in parent directories and architecture suffixes.
+        match = re.match(r"FreeCAD[ _-]*(\d+(?:\.\d+)*)", folder.name, re.IGNORECASE)
+        return tuple(map(int, match[1].split("."))) if match else ()
+
+    folders = (folder for root in roots for folder in root.glob("FreeCAD*") if folder.is_dir())
+    # Prefer the top-level launcher when both layouts are present.
+    return [
+        str(exe)
+        for folder in sorted(folders, key=version, reverse=True)
+        for exe in (folder / "freecadcmd.exe", folder / "bin" / "freecadcmd.exe")
+        if exe.is_file()
+    ]
+
+
 def detect_freecadcmd() -> list[str] | None:
-    """Find a headless FreeCAD executable: PATH first, then the Flatpak."""
+    """Find a headless FreeCAD executable: PATH, the Windows installer dirs, then the Flatpak."""
     for name in ("freecadcmd", "FreeCADCmd", "freecadcmd.exe", "freecad.cmd"):
         path = shutil.which(name)
         if path:
+            return [path]
+    if os.name == "nt":
+        for path in _windows_install_candidates():
             return [path]
     flatpak = shutil.which("flatpak")
     if flatpak:

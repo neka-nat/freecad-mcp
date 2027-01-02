@@ -123,8 +123,14 @@ boundary; completed file writes are not rolled back. A timeout returns
 partial stdout/stderr, and temporary scripts are removed on success, failure,
 and timeout.
 
-The executable is auto-detected (`freecadcmd` or Snap's `freecad.cmd` on PATH,
-then the `org.freecad.FreeCAD` Flatpak). For Snap, automatic detection,
+Without `--freecadcmd`, the server first looks for `freecadcmd` or Snap's
+`freecad.cmd` on PATH. On Windows it then searches `FreeCAD*` folders under
+`%ProgramFiles%`, `%ProgramFiles(x86)%`, `%LOCALAPPDATA%\Programs` and
+`%LOCALAPPDATA%`. It checks the newest version first, looking for
+`FreeCADCmd.exe` in the installation folder and then in its `bin` subfolder.
+The final fallback is the `org.freecad.FreeCAD` Flatpak.
+
+For Snap, automatic detection,
 `--freecadcmd freecad.cmd` and `--freecadcmd /snap/bin/freecad.cmd` all use
 `~/snap/freecad/common/freecad-mcp/headless` for temporary scripts when the
 launcher is in `/snap/bin`. This lets the confined FreeCAD process read them.

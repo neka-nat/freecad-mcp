@@ -3,6 +3,7 @@ import subprocess
 import sys
 import time
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -128,6 +129,76 @@ def test_start_failure_is_reported_and_removes_script(tmp_path: Path) -> None:
 def test_snap_command_is_detected(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(headless.shutil, "which", lambda name: "/snap/bin/freecad.cmd" if name == "freecad.cmd" else None)
     assert headless.detect_freecadcmd() == ["/snap/bin/freecad.cmd"]
+
+
+@pytest.mark.parametrize("root, subdir", [
+    ("ProgramFiles", ""), ("ProgramFiles(x86)", ""),
+    ("LOCALAPPDATA", "Programs"), ("LOCALAPPDATA", ""),
+])
+def test_windows_default_install_is_detected_newest_first(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, root: str, subdir: str,
+) -> None:
+    base = tmp_path / subdir
+    for version in ("1.9", "1.10"):
+        exe = base / f"FreeCAD {version}" / "bin" / "freecadcmd.exe"
+        exe.parent.mkdir(parents=True)
+        exe.touch()
+    # Changing the process-wide os.name also changes pathlib on the test host.
+    monkeypatch.setattr(headless, "os", SimpleNamespace(name="nt", environ={root: str(tmp_path)}))
+    monkeypatch.setattr(headless.shutil, "which", lambda name: None)
+    assert headless.detect_freecadcmd() == [str(base / "FreeCAD 1.10" / "bin" / "freecadcmd.exe")]
+
+
+def test_windows_release_launcher_and_bin_layout(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    install = tmp_path / "FreeCAD_1.1.4-Windows-x86_64-py311"
+    older = tmp_path / "FreeCAD 1.1.3" / "bin" / "freecadcmd.exe"
+    older.parent.mkdir(parents=True)
+    older.touch()
+    install.mkdir()
+    launcher = install / "freecadcmd.exe"
+    launcher.touch()
+    monkeypatch.setattr(headless, "os", SimpleNamespace(name="nt", environ={"ProgramFiles": str(tmp_path)}))
+    monkeypatch.setattr(headless.shutil, "which", lambda name: None)
+    assert headless.detect_freecadcmd() == [str(launcher)]
+
+
+def test_windows_discovery_skips_directories_and_respects_path(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
+) -> None:
+    (tmp_path / "FreeCAD 2.0" / "bin" / "freecadcmd.exe").mkdir(parents=True)
+    env = {"ProgramFiles": str(tmp_path)}
+    monkeypatch.setattr(headless, "os", SimpleNamespace(name="nt", environ=env))
+    monkeypatch.setattr(headless.shutil, "which", lambda name: None)
+    assert headless.detect_freecadcmd() is None
+    exe = tmp_path / "FreeCAD 1.1" / "bin" / "freecadcmd.exe"
+    exe.parent.mkdir(parents=True)
+    exe.touch()
+    monkeypatch.setattr(headless.shutil, "which", lambda name: "on-path" if name == "freecadcmd" else None)
+    assert headless.detect_freecadcmd() == ["on-path"]
+
+
+def test_non_windows_discovery_ignores_windows_directories(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(headless, "os", SimpleNamespace(name="posix"))
+    monkeypatch.setattr(headless.shutil, "which", lambda name: None)
+    monkeypatch.setattr(headless, "_windows_install_candidates", lambda: pytest.fail("unexpected scan"))
+    assert headless.detect_freecadcmd() is None
+
+
+def test_windows_install_order_ignores_digits_in_root(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    exes = []
+    for root, version in (
+        ("Program Files", "1.10.1"),
+        ("Program Files", "1.10-x64"),
+        ("Program Files (x86)", "1.9"),
+    ):
+        exe = tmp_path / root / f"FreeCAD {version}" / "bin" / "freecadcmd.exe"
+        exe.parent.mkdir(parents=True)
+        exe.touch()
+        exes.append(str(exe))
+    monkeypatch.setenv("ProgramFiles", str(tmp_path / "Program Files"))
+    monkeypatch.setenv("ProgramFiles(x86)", str(tmp_path / "Program Files (x86)"))
+    monkeypatch.delenv("LOCALAPPDATA", raising=False)
+    assert headless._windows_install_candidates() == exes
 
 
 def test_missing_command_is_a_clear_error(monkeypatch) -> None:
