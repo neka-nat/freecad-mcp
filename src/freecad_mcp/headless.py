@@ -40,18 +40,26 @@ def _check_cancelled() -> None:
 
 def _windows_install_candidates() -> list[str]:
     """Default Windows install locations, newest FreeCAD version first."""
-    roots = [os.environ.get(v) for v in ("ProgramFiles", "ProgramFiles(x86)", "LOCALAPPDATA")]
-    found = [
-        str(exe)
-        for root in roots if root
-        for exe in Path(root).glob("FreeCAD*/bin/freecadcmd.exe")
-    ]
-    # Digits from the install folder only: "Program Files (x86)" has its own.
-    return sorted(
-        found,
-        key=lambda p: [int(n) for n in re.findall(r"\d+", Path(p).parent.parent.name)],
-        reverse=True,
+    roots: list[Path] = []
+    for key in ("ProgramFiles", "ProgramFiles(x86)", "LOCALAPPDATA"):
+        value = os.environ.get(key)
+        if not value or not Path(value).is_absolute():
+            continue
+        if key == "LOCALAPPDATA":
+            roots.append(Path(value) / "Programs")
+        roots.append(Path(value))
+
+    def version(exe: Path) -> tuple[int, ...]:
+        # Ignore digits in parent directories and architecture suffixes.
+        match = re.match(r"FreeCAD[ _-]*(\d+(?:\.\d+)*)", exe.parent.parent.name, re.IGNORECASE)
+        return tuple(map(int, match[1].split("."))) if match else ()
+
+    found = (
+        exe for root in roots
+        for exe in root.glob("FreeCAD*/bin/freecadcmd.exe")
+        if exe.is_file()
     )
+    return [str(exe) for exe in sorted(found, key=version, reverse=True)]
 
 
 def detect_freecadcmd() -> list[str] | None:
