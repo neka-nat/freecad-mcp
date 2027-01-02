@@ -17,6 +17,11 @@ _DOCUMENT_OBJECT_TYPE = _get_optional_app_type("DocumentObject")
 
 
 def serialize_value(value: Any) -> Any:
+    # Python's XML-RPC writer only accepts signed 32-bit integers. FreeCAD
+    # properties can hold wider values; use exact decimal text, just as task
+    # history does, rather than failing the entire object query.
+    if isinstance(value, int) and not -(2**31) <= value < 2**31:
+        return str(value)
     if value is None or isinstance(value, (int, float, str, bool)):
         return value
     elif isinstance(value, dict):
