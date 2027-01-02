@@ -105,7 +105,9 @@ jobs:
           if (-not $cmd -or -not $ccx) { throw 'FreeCADCmd or CalculiX missing' }
           $argvJson = ConvertTo-Json -InputObject @($cmd.FullName) -Compress
           "FREECAD_TEST_COMMAND=$argvJson" >> $env:GITHUB_ENV
-          "FREECAD_TEST_INSTALL_ROOT=$($cmd.Directory.Parent.Parent.FullName)" >> $env:GITHUB_ENV
+          $app = $cmd.Directory
+          if ($app.Name -eq 'bin') { $app = $app.Parent }
+          "FREECAD_TEST_INSTALL_ROOT=$($app.Parent.FullName)" >> $env:GITHUB_ENV
           "FREECAD_TEST_CCX=$($ccx.FullName)" >> $env:GITHUB_ENV
           "FREECAD_USER_HOME=$env:RUNNER_TEMP/freecad-profile" >> $env:GITHUB_ENV
       - name: Check Windows discovery, paths, stdin, native FEM and document transactions

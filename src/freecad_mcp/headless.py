@@ -49,17 +49,19 @@ def _windows_install_candidates() -> list[str]:
             roots.append(Path(value) / "Programs")
         roots.append(Path(value))
 
-    def version(exe: Path) -> tuple[int, ...]:
+    def version(folder: Path) -> tuple[int, ...]:
         # Ignore digits in parent directories and architecture suffixes.
-        match = re.match(r"FreeCAD[ _-]*(\d+(?:\.\d+)*)", exe.parent.parent.name, re.IGNORECASE)
+        match = re.match(r"FreeCAD[ _-]*(\d+(?:\.\d+)*)", folder.name, re.IGNORECASE)
         return tuple(map(int, match[1].split("."))) if match else ()
 
-    found = (
-        exe for root in roots
-        for exe in root.glob("FreeCAD*/bin/freecadcmd.exe")
+    folders = (folder for root in roots for folder in root.glob("FreeCAD*") if folder.is_dir())
+    # Prefer the top-level launcher when both layouts are present.
+    return [
+        str(exe)
+        for folder in sorted(folders, key=version, reverse=True)
+        for exe in (folder / "freecadcmd.exe", folder / "bin" / "freecadcmd.exe")
         if exe.is_file()
-    )
-    return [str(exe) for exe in sorted(found, key=version, reverse=True)]
+    ]
 
 
 def detect_freecadcmd() -> list[str] | None:

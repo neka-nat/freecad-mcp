@@ -124,10 +124,11 @@ partial stdout/stderr, and temporary scripts are removed on success, failure,
 and timeout.
 
 Without `--freecadcmd`, the server first looks for `freecadcmd` or Snap's
-`freecad.cmd` on PATH. On Windows it then checks for
-`FreeCAD*\bin\FreeCADCmd.exe` under `%ProgramFiles%`, `%ProgramFiles(x86)%`,
-`%LOCALAPPDATA%\Programs` and `%LOCALAPPDATA%`. The highest version in the
-FreeCAD folder names wins. The final fallback is the `org.freecad.FreeCAD` Flatpak.
+`freecad.cmd` on PATH. On Windows it then searches `FreeCAD*` folders under
+`%ProgramFiles%`, `%ProgramFiles(x86)%`, `%LOCALAPPDATA%\Programs` and
+`%LOCALAPPDATA%`. It checks the newest version first, looking for
+`FreeCADCmd.exe` in the installation folder and then in its `bin` subfolder.
+The final fallback is the `org.freecad.FreeCAD` Flatpak.
 
 For Snap, automatic detection,
 `--freecadcmd freecad.cmd` and `--freecadcmd /snap/bin/freecad.cmd` all use

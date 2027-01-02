@@ -149,6 +149,19 @@ def test_windows_default_install_is_detected_newest_first(
     assert headless.detect_freecadcmd() == [str(base / "FreeCAD 1.10" / "bin" / "freecadcmd.exe")]
 
 
+def test_windows_release_launcher_and_bin_layout(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    install = tmp_path / "FreeCAD_1.1.4-Windows-x86_64-py311"
+    older = tmp_path / "FreeCAD 1.1.3" / "bin" / "freecadcmd.exe"
+    older.parent.mkdir(parents=True)
+    older.touch()
+    install.mkdir()
+    launcher = install / "freecadcmd.exe"
+    launcher.touch()
+    monkeypatch.setattr(headless, "os", SimpleNamespace(name="nt", environ={"ProgramFiles": str(tmp_path)}))
+    monkeypatch.setattr(headless.shutil, "which", lambda name: None)
+    assert headless.detect_freecadcmd() == [str(launcher)]
+
+
 def test_windows_discovery_skips_directories_and_respects_path(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
 ) -> None:
