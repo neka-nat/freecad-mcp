@@ -24,6 +24,22 @@ try:
     assert abs(placement["Rotation"]["Angle"] - 90) < 1e-9
     set_object_property(doc, box, {"Placement": placement})
     assert abs(math.degrees(box.Placement.Rotation.Angle) - 90) < 1e-9
+    x_turn = {"Placement": {"Rotation": {"Axis": {"x": 1}, "Angle": 90}}}
+    assert edit_object_gui(doc.Name, Object(box.Name, properties=x_turn)) is True
+    rotated = box.Placement.Rotation.multVec(App.Vector(0, 0, 1))
+    assert (rotated - App.Vector(0, -1, 0)).Length < 1e-9
+
+    # A malformed axis must undo earlier properties and leave no extra object.
+    bad = {"Length": 42, "Placement": {"Rotation": {"Axis": None, "Angle": 90}}}
+    before_length = box.Length.Value
+    reply = edit_object_gui(doc.Name, Object(box.Name, properties=bad))
+    assert reply["mutation_outcome"] == "rolled_back" and "Rotation.Axis" in reply["error"], reply
+    assert box.Length.Value == before_length
+    assert (box.Placement.Rotation.multVec(App.Vector(0, 0, 1)) - rotated).Length < 1e-9
+    reply = create_object_gui(doc.Name, Object("BadAxis", "Part::Box", properties=bad))
+    assert reply["mutation_outcome"] == "rolled_back" and "Rotation.Axis" in reply["error"], reply
+    assert doc.getObject("BadAxis") is None and not doc.HasPendingTransaction
+
     assert serialize_value({"name": "Steel", "empty": None}) == {"name": "Steel", "empty": None}
     group = doc.addObject("App::DocumentObjectGroup", "Group")
     group.addObject(box)

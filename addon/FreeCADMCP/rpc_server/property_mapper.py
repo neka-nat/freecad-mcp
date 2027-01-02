@@ -89,6 +89,17 @@ def _resolve_link_value(doc: FreeCAD.Document, kind: str, value: Any) -> Any:
     return resolve_references(doc, value)
 
 
+def _rotation_axis(axis: Any) -> tuple[float, float, float]:
+    """Use Z for an unspecified or zero axis, and zero for missing components."""
+    if not isinstance(axis, dict) or axis.keys() - {"x", "y", "z"}:
+        raise ValueError("Rotation.Axis must be an object with only x, y and z components")
+    components = (axis.get("x", 0), axis.get("y", 0), axis.get("z", 0))
+    for value in components:
+        if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
+            raise ValueError("Rotation.Axis components must be finite numbers")
+    return components if any(components) else (0, 0, 1)
+
+
 def set_object_property(
     doc: FreeCAD.Document, obj: FreeCAD.DocumentObject, properties: dict[str, Any]
 ) -> None:
@@ -110,12 +121,7 @@ def set_object_property(
                     else:
                         pos = {}
                     rot = val.get("Rotation", {})
-                    # z is the default axis only when no axis is given, or when the
-                    # given one is all zeros and so has no direction. A component
-                    # left out of a given axis is 0, as in every other vector.
-                    axis = rot.get("Axis") or {}
-                    if not any(axis.get(c, 0) for c in "xyz"):
-                        axis = {"z": 1}
+                    axis = _rotation_axis(rot.get("Axis", {}))
                     placement = FreeCAD.Placement(
                         FreeCAD.Vector(
                             pos.get("x", 0),
@@ -123,11 +129,7 @@ def set_object_property(
                             pos.get("z", 0),
                         ),
                         FreeCAD.Rotation(
-                            FreeCAD.Vector(
-                                axis.get("x", 0),
-                                axis.get("y", 0),
-                                axis.get("z", 0),
-                            ),
+                            FreeCAD.Vector(*axis),
                             rot.get("Angle", 0),
                         ),
                     )

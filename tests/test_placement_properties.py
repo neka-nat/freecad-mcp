@@ -34,6 +34,7 @@ def mapper(monkeypatch: pytest.MonkeyPatch) -> Any:
     [
         ({"Axis": {"x": 1}, "Angle": 90}, (1, 0, 0)),
         ({"Axis": {"y": 1}, "Angle": 90}, (0, 1, 0)),
+        ({"Axis": {"x": 0.5, "y": -1}, "Angle": 90}, (0.5, -1, 0)),
         ({"Axis": {"x": 1, "y": 0, "z": 0}, "Angle": 90}, (1, 0, 0)),
         ({"Axis": {"z": -1}, "Angle": 90}, (0, 0, -1)),
         ({"Axis": {}, "Angle": 90}, (0, 0, 1)),
@@ -42,8 +43,23 @@ def mapper(monkeypatch: pytest.MonkeyPatch) -> Any:
         ({"Angle": 90}, (0, 0, 1)),
     ],
 )
-def test_rotation_axis(mapper: Any, rotation: dict[str, Any], expected_axis: tuple) -> None:
+def test_rotation_axis(
+    mapper: Any, rotation: dict[str, Any], expected_axis: tuple[float, float, float],
+) -> None:
     obj = NS(TypeId="Part::Box", PropertiesList=["Placement"], Placement=None)
     mapper.set_object_property(NS(), obj, {"Placement": {"Rotation": rotation}})
     assert obj.Placement.Rotation.Axis == expected_axis
     assert obj.Placement.Rotation.Angle == 90
+
+
+@pytest.mark.parametrize("axis", [
+    None, False, 0, "", [], [1, 0, 0], {"X": 1}, {"x": 1, "w": 2},
+    {"x": None}, {"y": False}, {"z": "1"}, {"x": float("nan")}, {"z": float("inf")},
+])
+def test_invalid_axis_does_not_replace_placement(mapper: Any, axis: Any) -> None:
+    original = object()
+    obj = NS(TypeId="Part::Box", PropertiesList=["Placement"], Placement=original)
+    props = {"Placement": {"Rotation": {"Axis": axis, "Angle": 90}}}
+    with pytest.raises(ValueError, match=r"Rotation\.Axis"):
+        mapper.set_object_property(NS(), obj, props)
+    assert obj.Placement is original

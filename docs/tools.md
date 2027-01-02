@@ -137,6 +137,11 @@ comparison. For long analyses, configure the client to allow the
 
 ## Property and error contracts
 
+For `Placement.Rotation.Axis`, supply an object with finite numeric `x`, `y`
+and `z` components. Missing components are zero, so `{"x": 1}` rotates about X.
+An omitted, empty or all-zero axis defaults to Z. Invalid axes such as `null`
+or an array cause the operation to fail.
+
 Rotation angles in property input and output are in degrees (protocol 2).
 Dictionaries and null values retain their JSON types. Object links use internal
 object names; subelement links use `[object_name, [subelement, ...]]`.
