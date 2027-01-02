@@ -7,12 +7,12 @@
     "url": "https://github.com/neka-nat/freecad-mcp",
     "source": "github"
   },
-  "version": "0.1.35",
+  "version": "0.1.36",
   "packages": [
     {
       "registryType": "pypi",
       "identifier": "freecad-mcp",
-      "version": "0.1.35",
+      "version": "0.1.36",
       "transport": {
         "type": "stdio"
       }
